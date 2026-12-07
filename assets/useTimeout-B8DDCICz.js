@@ -1,0 +1,2 @@
+import{x as e}from"./teact-DOeSUAjb.js";import{i as t}from"./useBackgroundMode-BiEvSSBD.js";function n(n,r){let i=t(n);e(()=>{if(typeof r!=`number`)return;let e=setTimeout(()=>i(),r);return()=>clearTimeout(e)},[r])}export{n as t};
+//# sourceMappingURL=useTimeout-B8DDCICz.js.map
