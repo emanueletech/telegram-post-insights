@@ -1,2 +1,0 @@
-import{Mg as e,Mh as t}from"./animatedAssets-CEL_6s4o.js";var n={root:`_3RXUk6yQ`,plain:`G-Li9zMl`,clickable:`CTTAqxJx`,inline:`_0UXSgTGw`},r=({children:r,className:i,isPlain:a,inline:o,onClick:s,onMouseDown:c})=>e(`div`,{className:t(n.root,a&&n.plain,s&&n.clickable,o&&n.inline,i),onClick:s,onMouseDown:c,children:r});export{r as t};
-//# sourceMappingURL=BadgeButton-ZY68ebAn.js.map
