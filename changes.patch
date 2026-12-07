@@ -1,0 +1,2618 @@
+diff --git a/FEATURE_PREVIEW.md b/FEATURE_PREVIEW.md
+new file mode 100644
+index 0000000..071a21f
+--- /dev/null
++++ b/FEATURE_PREVIEW.md
+@@ -0,0 +1,40 @@
++# Feature preview: post insights with link clicks
++
++This change to Telegram Web A implements **[post insights with link clicks](docs/proposals/link-clicks.md)**: a click
++count under every channel post that opens a centered window with views, clicks, click-through rate, the comparison
++with the channel average, clicks per link and per hour, where clicks come from (the channel or forwards) and the
++channel's top posts by clicks.
++
++It needs new fields in the statistics methods, described in the proposal. Until they exist, a `FEATURE_PREVIEW=1`
++build fills them with placeholder numbers, and `?demo` runs the app offline with a sample channel.
++
++## Try it
++
++```sh
++npm ci
++cp .env.example .env
++echo "FEATURE_PREVIEW=1" >> .env
++npm run dev
++```
++
++- **Offline demo, no account needed:** open <http://localhost:1234/?demo>, open the channel and click the click count
++  under a post, or right-click a post and choose **Statistics**. Pick another post in *Top posts by clicks* to compare.
++  Any `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` values work, because the demo never connects to Telegram.
++- **With your account:** set your own `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from <https://my.telegram.org>, open
++  <http://localhost:1234/> and sign in. Posts in channels where you can view statistics show placeholder numbers,
++  stable per post and proportional to its views.
++- **Always-on demo build**, as on the live demo: `FEATURE_PREVIEW=demo npm run build:production`.
++
++## What changed
++
++| Part | Files |
++| --- | --- |
++| Post insights window | `src/components/modals/postInsights/` |
++| Click count under posts | `src/components/middle/message/PostInsightsChip.tsx`, `Message.tsx` |
++| *Statistics* in the post menu | `src/components/middle/message/MessageContextMenu.tsx`, `ContextMenuContainer.tsx`, `openPostInsights` in `src/global/actions/ui/misc.ts` |
++| Link clicks in the full statistics | `src/components/right/statistics/StatisticsLinkClicks.tsx`, `StatisticsOverview.tsx`, `MessageStatistics.tsx` |
++| Types | `ApiPostLinkClicks` in `src/api/types/statistics.ts` |
++| Placeholder numbers until the server reports clicks | `src/util/featurePreview/linkClicks.ts` |
++| Offline demo | `src/util/featurePreview/demo.ts`, `src/global/featurePreviewDemo.ts`, hooks in `src/api/gramjs/worker/connector.ts` and the `initApi` action |
++
++Without `FEATURE_PREVIEW` the app behaves as upstream: the placeholders and the demo are inert.
+diff --git a/docs/proposals/link-clicks.md b/docs/proposals/link-clicks.md
+new file mode 100644
+index 0000000..64b4ad1
+--- /dev/null
++++ b/docs/proposals/link-clicks.md
+@@ -0,0 +1,56 @@
++# Post insights with link clicks
++
++**Problem.** Channel admins see views, reactions and shares for every post, but not whether anyone opened the
++links in it. Today they work around this with URL shorteners and UTM tags, which hide the real destination from
++readers and still miss clicks on link previews and buttons.
++
++**Proposal.** Every channel post with links shows its click count right under it (*🔗 1.1K clicks*), visible only to
++admins who can view statistics. Tapping it, or *Statistics* in the post menu, opens **Post insights**, a centered
++window that answers "did this post work?" at a glance:
++
++- views, link clicks and click-through rate, plus how the post compares with the channel's average clicks;
++- every link of the post (in the text, the link preview and URL buttons) with its clicks;
++- an hourly graph with one line per link;
++- where clicks come from: readers in the channel or copies forwarded to other chats;
++- the channel's top posts by clicks; picking one switches the window to that post, so posts are compared without
++  leaving the chat.
++
++The full statistics in the right column keep a *Link Clicks* section with the same data.
++
++Clicks are counted only on links that Telegram already opens through its own handler, so no extra tracking reaches the
++destination site and readers' privacy is unchanged: admins see only aggregates, never who clicked.
++
++## Proposed API
++
++`stats.messageStats` gains optional fields:
++
++```tl
++statsLinkClicks#… url:string clicks:int = StatsLinkClicks;
++
++stats.messageStats#… flags:# views_graph:StatsGraph reactions_by_emotion_graph:StatsGraph
++  link_clicks:flags.0?int link_unique_clicks:flags.0?int link_clicks_from_forwards:flags.0?int
++  link_clicks_by_url:flags.0?Vector<StatsLinkClicks>
++  link_clicks_graph:flags.1?StatsGraph = stats.MessageStats;
++```
++
++`link_clicks_graph` uses the same JSON format as the other `StatsGraph` objects, with one series per link, so clients
++render it with the charts they already have.
++
++For the chip under posts, the channel average and the top posts, `postInteractionCountersMessage` (already returned
++in `recent_posts_interactions` of `stats.broadcastStats`) gains `link_clicks:flags.0?int`, and `messageViews`
++(returned by `messages.getMessagesViews`, which clients already poll for view counters) gains the same optional field
++for admins. The average is computed by the client over the recent posts that have links.
++
++## In this prototype
++
++| Part | Where |
++| --- | --- |
++| Types `ApiPostLinkClicks`, `linkClicksGraph` | `src/api/types/statistics.ts` |
++| Post insights window | `src/components/modals/postInsights/` |
++| Click count under posts | `src/components/middle/message/PostInsightsChip.tsx`, `Message.tsx` |
++| *Statistics* in the post context menu | `src/components/middle/message/MessageContextMenu.tsx`, `openPostInsights` action |
++| Section in the full statistics | `src/components/right/statistics/StatisticsLinkClicks.tsx` |
++| Placeholder data until the server reports clicks | `src/util/featurePreview/linkClicks.ts` (only with `FEATURE_PREVIEW=1`) |
++
++The placeholder numbers are stable per post and follow the post's views, so the screen behaves like it would with
++real data. Without `FEATURE_PREVIEW=1`, the section appears only when the server returns link clicks.
+diff --git a/src/@types/global.d.ts b/src/@types/global.d.ts
+index ae8c80d..ab8e56f 100644
+--- a/src/@types/global.d.ts
++++ b/src/@types/global.d.ts
+@@ -13,6 +13,7 @@ interface ImportMetaEnv {
+   readonly TG_APP_ENV: string;
+   readonly TG_APP_NAME?: string;
+   readonly TG_APP_TITLE: string;
++  readonly TG_FEATURE_PREVIEW?: string;
+   readonly TG_PUBLIC_URL: string;
+   readonly TG_TELEGRAM_API_HASH?: string;
+   readonly TG_TELEGRAM_API_ID?: string;
+diff --git a/src/api/gramjs/worker/connector.ts b/src/api/gramjs/worker/connector.ts
+index acc17b3..5a2fe64 100644
+--- a/src/api/gramjs/worker/connector.ts
++++ b/src/api/gramjs/worker/connector.ts
+@@ -11,6 +11,7 @@ import { IS_SAFARI } from '../../../util/browser/windowEnvironment';
+ import { logDebugMessage } from '../../../util/debugConsole';
+ import Deferred from '../../../util/Deferred';
+ import { getCurrentTabId, subscribeToMasterChange } from '../../../util/establishMultitabRole';
++import { getFeaturePreviewDemoApiResponse, IS_FEATURE_PREVIEW_DEMO } from '../../../util/featurePreview/demo';
+ import generateUniqueId from '../../../util/generateUniqueId';
+ import { ACCOUNT_SLOT, DATA_BROADCAST_CHANNEL_NAME } from '../../../util/multiaccount';
+ import { pause, throttleWithTickEnd } from '../../../util/schedulers';
+@@ -74,6 +75,10 @@ let isInited = false;
+ export function initApi(onUpdate: OnApiUpdate, initialArgs: ApiInitialArgs) {
+   updateCallback = onUpdate;
+ 
++  if (IS_FEATURE_PREVIEW_DEMO) {
++    return Promise.resolve();
++  }
++
+   if (!isMasterTab) {
+     initApiOnMasterTab(initialArgs);
+     return Promise.resolve();
+@@ -261,6 +266,12 @@ export function callApiLocal<T extends keyof Methods>(
+ }
+ 
+ export function callApi<T extends keyof Methods>(fnName: T, ...args: MethodArgs<T>): EnsurePromise<MethodResponse<T>> {
++  if (IS_FEATURE_PREVIEW_DEMO) {
++    return Promise.resolve(
++      getFeaturePreviewDemoApiResponse(fnName, args, updateCallback),
++    ) as EnsurePromise<MethodResponse<T>>;
++  }
++
+   if (!isInited && isMasterTab) {
+     if (NO_QUEUE_BEFORE_INIT.has(fnName)) {
+       return Promise.resolve(undefined) as EnsurePromise<MethodResponse<T>>;
+diff --git a/src/api/types/statistics.ts b/src/api/types/statistics.ts
+index 0328db8..d6af0cb 100644
+--- a/src/api/types/statistics.ts
++++ b/src/api/types/statistics.ts
+@@ -58,10 +58,25 @@ export interface ApiPostStatistics {
+   reactionsCount?: number;
+   publicForwards?: number;
+   publicForwardsData?: (ApiMessagePublicForward | ApiStoryPublicForward)[];
++  linkClicks?: ApiPostLinkClicks;
++  linkClicksGraph?: TypeStatisticsGraph;
+ 
+   nextOffset?: string;
+ }
+ 
++export interface ApiPostLinkClicks {
++  clicks: number;
++  uniqueClicks: number;
++  // Clicks by readers who saw the post forwarded to another chat
++  clicksFromForwards?: number;
++  links: ApiPostLinkClicksItem[];
++}
++
++export interface ApiPostLinkClicksItem {
++  url: string;
++  clicks: number;
++}
++
+ export interface ApiBoostStatistics {
+   level: number;
+   boosts: number;
+diff --git a/src/assets/localization/fallback.strings b/src/assets/localization/fallback.strings
+index b6d77c4..9ca1fa6 100644
+--- a/src/assets/localization/fallback.strings
++++ b/src/assets/localization/fallback.strings
+@@ -190,6 +190,27 @@
+ "StatsMessageViews" = "Views";
+ "StatsMessagePrivateShares" = "Private Shares";
+ "StatsMessagePublicShares" = "Public Shares";
++"PostInsights" = "Post Insights";
++"PostInsightsViews" = "Views";
++"PostInsightsClicks" = "Link clicks";
++"PostInsightsCtr" = "Click-through rate";
++"PostInsightsVsAverage" = "vs channel average";
++"PostInsightsLinks" = "Links in this post";
++"PostInsightsByHour" = "Clicks by hour";
++"PostInsightsSources" = "Where clicks come from";
++"PostInsightsFromChannel" = "In the channel";
++"PostInsightsFromForwards" = "From forwards";
++"PostInsightsTopPosts" = "Top posts by clicks";
++"PostInsightsChip_one" = "{count} click";
++"PostInsightsChip_other" = "{count} clicks";
++"StatsLinkClicks" = "Link Clicks";
++"StatsLinkClicksTotal" = "Clicks";
++"StatsLinkClicksUnique" = "Unique Clicks";
++"StatsLinkClicksRate" = "Click-Through Rate";
++"StatsLinkClicksLinks" = "Links";
++"StatsLinkClicksGraph" = "Link Clicks";
++"StatsLinkClicksShare" = "{percent}%";
++"StatsLinkClicksDescription" = "Clicks on the links in the text, the link preview and the buttons of this post. The click-through rate compares unique clicks with views.";
+ "StatsGroupMembers" = "Members";
+ "StatsGroupMessages" = "Messages";
+ "StatsGroupViewers" = "Viewing Members";
+diff --git a/src/bundles/extra.ts b/src/bundles/extra.ts
+index 5fdcdb2..96a91a6 100644
+--- a/src/bundles/extra.ts
++++ b/src/bundles/extra.ts
+@@ -6,6 +6,7 @@ export { default as AttachBotRecipientPicker } from '../components/main/AttachBo
+ export { default as Dialogs } from '../components/main/Dialogs';
+ export { default as SafeLinkModal } from '../components/main/SafeLinkModal';
+ export { default as MapModal } from '../components/modals/map/MapModal';
++export { default as PostInsightsModal } from '../components/modals/postInsights/PostInsightsModal';
+ export { default as UrlAuthModal } from '../components/modals/urlAuth/UrlAuthModal';
+ export { default as HistoryCalendar } from '../components/main/HistoryCalendar';
+ export { default as NewContactModal } from '../components/main/NewContactModal';
+diff --git a/src/components/middle/message/ContextMenuContainer.tsx b/src/components/middle/message/ContextMenuContainer.tsx
+index 8d0136f..cc3ab40 100644
+--- a/src/components/middle/message/ContextMenuContainer.tsx
++++ b/src/components/middle/message/ContextMenuContainer.tsx
+@@ -26,7 +26,7 @@ import type {
+ import type { ClipboardTextFormat, MessageCopyRequest } from '../../../types/messageCopy';
+ import { MAIN_THREAD_ID } from '../../../api/types';
+ 
+-import { PREVIEW_AVATAR_COUNT } from '../../../config';
++import { IS_FEATURE_PREVIEW, PREVIEW_AVATAR_COUNT } from '../../../config';
+ import {
+   areReactionsEmpty,
+   getCanPostInChat,
+@@ -142,6 +142,7 @@ type StateProps = {
+   canUnpin?: boolean;
+   canDelete?: boolean;
+   canReport?: boolean;
++  canViewStatistics?: boolean;
+   canEdit?: boolean;
+   canAppendTodoList?: boolean;
+   canForward?: boolean;
+@@ -220,6 +221,7 @@ const ContextMenuContainer = ({
+   canShowReactionsCount,
+   chat,
+   canReport,
++  canViewStatistics,
+   canShowReactionList,
+   canEdit,
+   canAppendTodoList,
+@@ -273,6 +275,8 @@ const ContextMenuContainer = ({
+ }: OwnProps & StateProps) => {
+   const {
+     openThread,
++    openMessageStatistics,
++    openPostInsights,
+     updateDraftReplyInfo,
+     startEditingMessage,
+     pinMessage,
+@@ -816,6 +820,15 @@ const ContextMenuContainer = ({
+ 
+   const reportMessageIds = useMemo(() => (album ? album.messages : [message]).map(({ id }) => id), [album, message]);
+ 
++  const handleViewStatistics = useLastCallback(() => {
++    closeMenu();
++    if (IS_FEATURE_PREVIEW) {
++      openPostInsights({ chatId: message.chatId, messageId: message.id });
++    } else {
++      openMessageStatistics({ messageId: message.id });
++    }
++  });
++
+   const handleReport = useLastCallback(() => {
+     if (!chat) return;
+     setIsMenuOpen(false);
+@@ -860,6 +873,7 @@ const ContextMenuContainer = ({
+         canDelete={canDelete}
+         canPin={canPin}
+         canReport={canReport}
++        canViewStatistics={canViewStatistics}
+         repliesThreadInfo={repliesThreadInfo}
+         canUnpin={canUnpin}
+         canEdit={canEdit}
+@@ -906,6 +920,7 @@ const ContextMenuContainer = ({
+         onRepostToStory={handleRepostToStory}
+         onDelete={handleDelete}
+         onReport={handleReport}
++        onViewStatistics={handleViewStatistics}
+         onFaveSticker={handleFaveSticker}
+         onUnfaveSticker={handleUnfaveSticker}
+         onSelect={handleSelectMessage}
+@@ -1122,6 +1137,8 @@ export default memo(withGlobal<OwnProps>(
+       canClosePoll: !message.isEphemeral && !isScheduled && canClosePoll,
+       activeDownloads,
+       canShowSeenBy: !message.isEphemeral && canShowSeenBy,
++      canViewStatistics: Boolean(isChannel && chatFullInfo?.canViewStatistics && !isScheduled && !isLocal
++        && !message.isEphemeral),
+       canLoadReadDate: !message.isEphemeral && canLoadReadDate,
+       shouldRenderShowWhen: !message.isEphemeral && shouldRenderShowWhen,
+       enabledReactions: message.isEphemeral || chat?.isForbidden ? undefined : chatFullInfo?.enabledReactions,
+diff --git a/src/components/middle/message/Message.tsx b/src/components/middle/message/Message.tsx
+index 6a75a2d..cd5a6e3 100644
+--- a/src/components/middle/message/Message.tsx
++++ b/src/components/middle/message/Message.tsx
+@@ -45,7 +45,7 @@ import type {
+ import type { Signal } from '../../../util/signals';
+ import { MAIN_THREAD_ID } from '../../../api/types';
+ 
+-import { EMOJI_STATUS_LOOP_LIMIT, MESSAGE_APPEARANCE_DELAY } from '../../../config';
++import { EMOJI_STATUS_LOOP_LIMIT, IS_FEATURE_PREVIEW, MESSAGE_APPEARANCE_DELAY } from '../../../config';
+ import {
+   areReactionsEmpty,
+   extractMessageText,
+@@ -141,6 +141,7 @@ import { IS_ANDROID, IS_TRANSLATION_SUPPORTED } from '../../../util/browser/wind
+ import buildClassName from '../../../util/buildClassName';
+ import buildStyle from '../../../util/buildStyle';
+ import { isUserId } from '../../../util/entities/ids';
++import { simulatePostLinkClickTotals } from '../../../util/featurePreview/linkClicks';
+ import { getMessageKey } from '../../../util/keys/messageKey';
+ import { parseTranslationCacheKey } from '../../../util/keys/translationKey';
+ import { getServerTime } from '../../../util/serverTime';
+@@ -217,6 +218,7 @@ import MessagePhoneCall from './MessagePhoneCall';
+ import PaidMediaOverlay from './PaidMediaOverlay';
+ import Photo from './Photo';
+ import Poll from './poll/Poll';
++import PostInsightsChip from './PostInsightsChip';
+ import Reactions from './reactions/Reactions';
+ import RoundVideo from './RoundVideo';
+ import Sticker from './Sticker';
+@@ -267,6 +269,7 @@ type OwnProps = {
+ 
+ type StateProps = {
+   theme: ThemeKey;
++  linkClicksPreview?: number;
+   forceSenderName?: boolean;
+   sender?: ApiPeer;
+   canShowSender: boolean;
+@@ -405,6 +408,7 @@ const Message = ({
+   transcribedText,
+   isLastInList,
+   theme,
++  linkClicksPreview,
+   forceSenderName,
+   sender,
+   canShowSender,
+@@ -2162,6 +2166,9 @@ const Message = ({
+             onClick={handleLocalInlineButtonClick}
+           />
+         )}
++        {linkClicksPreview !== undefined && !isInDocumentGroupNotLast && (
++          <PostInsightsChip chatId={chatId} messageId={messageId} clicks={linkClicksPreview} />
++        )}
+         {reactionsPosition === 'outside' && !isStoryMention && (
+           <Reactions
+             message={reactionMessage!}
+@@ -2249,6 +2256,10 @@ export default memo(withGlobal<OwnProps>(
+     const isGroup = chat && isChatGroup(chat);
+     const chatFullInfo = !isChatWithUser ? selectChatFullInfo(global, chatId) : undefined;
+     const { boostsApplied } = chatFullInfo || {};
++    const linkClicksPreview = IS_FEATURE_PREVIEW && isChannel && chatFullInfo?.canViewStatistics
++      && messageListType === 'thread' && message.viewsCount
++      ? simulatePostLinkClickTotals(message, message.viewsCount, webPage?.url)?.clicks
++      : undefined;
+     const webPageStoryData = webPage?.story;
+     const webPageStory = webPageStoryData
+       ? selectPeerStory(global, webPageStoryData.peerId, webPageStoryData.id)
+@@ -2391,6 +2402,7 @@ export default memo(withGlobal<OwnProps>(
+     const allowedAttachmentOptions = getAllowedAttachmentOptions(chat, chatFullInfo, isChatWithBot);
+ 
+     return {
++      linkClicksPreview,
+       theme: selectTheme(global),
+       forceSenderName,
+       sender,
+diff --git a/src/components/middle/message/MessageContextMenu.tsx b/src/components/middle/message/MessageContextMenu.tsx
+index e767d9c..203869c 100644
+--- a/src/components/middle/message/MessageContextMenu.tsx
++++ b/src/components/middle/message/MessageContextMenu.tsx
+@@ -84,6 +84,7 @@ type OwnProps = {
+   canUnpin?: boolean;
+   canDelete?: boolean;
+   canReport?: boolean;
++  canViewStatistics?: boolean;
+   canShowReactionsCount?: boolean;
+   canShowReactionList?: boolean;
+   canBuyPremium?: boolean;
+@@ -131,6 +132,7 @@ type OwnProps = {
+   onDelete?: NoneToVoidFunction;
+   onFaveSticker?: NoneToVoidFunction;
+   onReport?: NoneToVoidFunction;
++  onViewStatistics?: NoneToVoidFunction;
+   onUnfaveSticker?: NoneToVoidFunction;
+   onSelect?: NoneToVoidFunction;
+   onSend?: NoneToVoidFunction;
+@@ -200,6 +202,7 @@ const MessageContextMenu = ({
+   canForward,
+   canRepostToStory,
+   canReport,
++  canViewStatistics,
+   canFaveSticker,
+   canUnfaveSticker,
+   canCopy,
+@@ -240,6 +243,7 @@ const MessageContextMenu = ({
+   onDelete,
+   onFaveSticker,
+   onReport,
++  onViewStatistics,
+   onUnfaveSticker,
+   onSelect,
+   onSend,
+@@ -628,6 +632,9 @@ const MessageContextMenu = ({
+           <MenuItem icon="play-story" onClick={onRepostToStory}>{lang('StoryRepostToStory')}</MenuItem>
+         )}
+         {canSelect && <MenuItem icon="select" onClick={onSelect}>{lang('CommonSelect')}</MenuItem>}
++        {canViewStatistics && (
++          <MenuItem icon="stats" onClick={onViewStatistics}>{lang('Statistics')}</MenuItem>
++        )}
+         {canReport && <MenuItem icon="flag" onClick={onReport}>{lang('ReportPeerReport')}</MenuItem>}
+         {canDelete && (message.anchorMsgId ? (
+           <MenuItem destructive icon="reload" onClick={onDelete}>
+diff --git a/src/components/middle/message/PostInsightsChip.module.scss b/src/components/middle/message/PostInsightsChip.module.scss
+new file mode 100644
+index 0000000..4161f0e
+--- /dev/null
++++ b/src/components/middle/message/PostInsightsChip.module.scss
+@@ -0,0 +1,53 @@
++.root {
++  cursor: pointer;
++
++  display: inline-flex;
++  gap: 0.25rem;
++  align-items: center;
++  align-self: flex-end;
++
++  margin-top: 0.25rem;
++  padding: 0.1875rem 0.5rem 0.1875rem 0.375rem;
++  border: none;
++  border-radius: 1rem;
++
++  font-size: 0.8125rem;
++  font-weight: var(--font-weight-medium);
++  color: var(--color-white);
++
++  background-color: rgba(0, 0, 0, 0.25);
++  backdrop-filter: blur(8px);
++
++  transition: background-color 0.2s ease, transform 0.2s ease;
++  animation: chipIn 0.4s cubic-bezier(0.2, 1.4, 0.4, 1) both;
++
++  &:hover {
++    transform: translateY(-1px);
++    background-color: rgba(0, 0, 0, 0.38);
++  }
++
++  &:hover .arrow {
++    transform: translateX(2px);
++  }
++
++  &:focus {
++    outline: none;
++  }
++}
++
++.icon {
++  font-size: 1rem;
++}
++
++.arrow {
++  font-size: 0.875rem;
++  opacity: 0.8;
++  transition: transform 0.2s ease;
++}
++
++@keyframes chipIn {
++  from {
++    transform: translateY(-6px) scale(0.9);
++    opacity: 0;
++  }
++}
+diff --git a/src/components/middle/message/PostInsightsChip.tsx b/src/components/middle/message/PostInsightsChip.tsx
+new file mode 100644
+index 0000000..0afc88f
+--- /dev/null
++++ b/src/components/middle/message/PostInsightsChip.tsx
+@@ -0,0 +1,38 @@
++import { memo } from '../../../lib/teact/teact';
++import { getActions } from '../../../global';
++
++import { formatIntegerCompact } from '../../../util/text/textFormat';
++
++import useLang from '../../../hooks/useLang';
++import useLastCallback from '../../../hooks/useLastCallback';
++
++import Icon from '../../common/icons/Icon';
++
++import styles from './PostInsightsChip.module.scss';
++
++type OwnProps = {
++  chatId: string;
++  messageId: number;
++  clicks: number;
++};
++
++/** Shows admins how many times the links of a post were opened, and opens its insights */
++const PostInsightsChip = ({ chatId, messageId, clicks }: OwnProps) => {
++  const { openPostInsights } = getActions();
++  const lang = useLang();
++
++  const handleClick = useLastCallback((e: React.MouseEvent<HTMLButtonElement>) => {
++    e.stopPropagation();
++    openPostInsights({ chatId, messageId });
++  });
++
++  return (
++    <button type="button" className={styles.root} onClick={handleClick}>
++      <Icon name="link" className={styles.icon} />
++      {lang('PostInsightsChip', { count: formatIntegerCompact(lang, clicks) }, { pluralValue: clicks })}
++      <Icon name="next" className={styles.arrow} />
++    </button>
++  );
++};
++
++export default memo(PostInsightsChip);
+diff --git a/src/components/modals/ModalContainer.tsx b/src/components/modals/ModalContainer.tsx
+index ba37e6e..6aa448b 100644
+--- a/src/components/modals/ModalContainer.tsx
++++ b/src/components/modals/ModalContainer.tsx
+@@ -76,6 +76,7 @@ import PaidMessageConfirmModal from './paidMessageConfirm/PaidMessageConfirmModa
+ import PaidReactionModal from './paidReaction/PaidReactionModal.async';
+ import PasskeyModal from './passkey/PasskeyModal.async';
+ import PollModal from './poll/PollModal.async';
++import PostInsightsModal from './postInsights/PostInsightsModal.async';
+ import PreparedMessageModal from './preparedMessage/PreparedMessageModal.async';
+ import PriceConfirmModal from './priceConfirm/PriceConfirmModal.async';
+ import ProfileRatingModal from './profileRating/ProfileRatingModal.async';
+@@ -114,6 +115,7 @@ type ModalKey = keyof Pick<TabState,
+   'urlAuth' |
+   'safeLinkModalUrl' |
+   'mapModal' |
++  'postInsights' |
+   'oneTimeMediaModal' |
+   'inviteViaLinkModal' |
+   'requestedAttachBotInstall' |
+@@ -203,7 +205,8 @@ type ModalKey = keyof Pick<TabState,
+   'joinGroupCallModal' |
+   'paidMessageConfirmModal'
+ >;
+-type WrappedModalKey = 'pollModal' | 'musicPicker' | 'mapModal' | 'safeLinkModalUrl' | 'autoDeleteTimerModal'
++type WrappedModalKey = 'pollModal' | 'musicPicker' | 'mapModal' | 'postInsights' | 'safeLinkModalUrl'
++  | 'autoDeleteTimerModal'
+   | 'botCreationModal' | 'botInviteModal' | 'settingsConfirmation' | 'mediaAccessModal' | 'joinGroupCallModal'
+   | 'paidMessageConfirmModal';
+ type LegacyModalKey = Exclude<ModalKey, WrappedModalKey>;
+@@ -351,6 +354,7 @@ const WRAPPED_MODALS: WrappedModalRegistry = {
+   pollModal: PollModal,
+   musicPicker: MusicPickerModal,
+   mapModal: MapModal,
++  postInsights: PostInsightsModal,
+   safeLinkModalUrl: SafeLinkModal,
+   autoDeleteTimerModal: AutoDeleteTimerModal,
+   botCreationModal: BotCreationModal,
+diff --git a/src/components/modals/postInsights/AnimatedNumber.tsx b/src/components/modals/postInsights/AnimatedNumber.tsx
+new file mode 100644
+index 0000000..9eb5eba
+--- /dev/null
++++ b/src/components/modals/postInsights/AnimatedNumber.tsx
+@@ -0,0 +1,32 @@
++import { memo, useEffect, useState } from '../../../lib/teact/teact';
++
++type OwnProps = {
++  value: number;
++  format: (value: number) => string;
++  delay?: number;
++  duration?: number;
++};
++
++/** Counts up from zero to the value, easing out, so a new figure reads as fresh */
++const AnimatedNumber = ({
++  value, format, delay = 0, duration = 900,
++}: OwnProps) => {
++  const [current, setCurrent] = useState(0);
++
++  useEffect(() => {
++    let frame: number;
++    let start: number | undefined;
++    const tick = (time: number) => {
++      start ??= time + delay;
++      const progress = Math.min(1, Math.max(0, (time - start) / duration));
++      setCurrent(value * (1 - (1 - progress) ** 3));
++      if (progress < 1) frame = requestAnimationFrame(tick);
++    };
++    frame = requestAnimationFrame(tick);
++    return () => cancelAnimationFrame(frame);
++  }, [value, delay, duration]);
++
++  return <span>{format(current)}</span>;
++};
++
++export default memo(AnimatedNumber);
+diff --git a/src/components/modals/postInsights/PostInsightsChart.tsx b/src/components/modals/postInsights/PostInsightsChart.tsx
+new file mode 100644
+index 0000000..1922c5c
+--- /dev/null
++++ b/src/components/modals/postInsights/PostInsightsChart.tsx
+@@ -0,0 +1,36 @@
++import { memo, useEffect, useRef } from '../../../lib/teact/teact';
++
++import type { StatisticsGraph } from '../../../api/types';
++
++import ensureLovelyChart from '../../../lib/lovelyChartWithStyles';
++
++import useStatisticsCharts from '../../right/statistics/hooks/useStatisticsCharts';
++
++import styles from './PostInsightsModal.module.scss';
++
++type OwnProps = {
++  graph: StatisticsGraph;
++  title: string;
++};
++
++const PostInsightsChart = ({ graph, title }: OwnProps) => {
++  const ref = useRef<HTMLDivElement>();
++  const { addChart, destroyCharts } = useStatisticsCharts();
++
++  useEffect(() => {
++    let isCancelled = false;
++    void ensureLovelyChart().then((LovelyChart) => {
++      if (isCancelled || !ref.current) return;
++      addChart(new LovelyChart(ref.current, { ...graph, title, ariaLabel: title }));
++    });
++
++    return () => {
++      isCancelled = true;
++      destroyCharts();
++    };
++  }, [graph, title, addChart, destroyCharts]);
++
++  return <div ref={ref} className={styles.chart} />;
++};
++
++export default memo(PostInsightsChart);
+diff --git a/src/components/modals/postInsights/PostInsightsModal.async.tsx b/src/components/modals/postInsights/PostInsightsModal.async.tsx
+new file mode 100644
+index 0000000..a314368
+--- /dev/null
++++ b/src/components/modals/postInsights/PostInsightsModal.async.tsx
+@@ -0,0 +1,14 @@
++import type { OwnProps } from './PostInsightsModal';
++
++import { Bundles } from '../../../util/moduleLoader';
++
++import useModuleLoader from '../../../hooks/useModuleLoader';
++
++const PostInsightsModalAsync = (props: OwnProps) => {
++  const { isOpen } = props;
++  const PostInsightsModal = useModuleLoader(Bundles.Extra, 'PostInsightsModal', !isOpen);
++
++  return PostInsightsModal ? <PostInsightsModal {...props} /> : undefined;
++};
++
++export default PostInsightsModalAsync;
+diff --git a/src/components/modals/postInsights/PostInsightsModal.module.scss b/src/components/modals/postInsights/PostInsightsModal.module.scss
+new file mode 100644
+index 0000000..fce0f0e
+--- /dev/null
++++ b/src/components/modals/postInsights/PostInsightsModal.module.scss
+@@ -0,0 +1,479 @@
++.dialog {
++  --modal-max-width: min(64rem, 96vw);
++  --modal-max-height: min(90dvh, 50rem);
++  --modal-content-block-padding: 0;
++
++  &::backdrop {
++    backdrop-filter: blur(6px) saturate(1.1);
++  }
++}
++
++.content {
++  overflow: hidden;
++  display: flex;
++  height: var(--modal-max-height);
++
++  > * {
++    flex: 1;
++    width: 100%;
++    min-width: 0;
++  }
++}
++
++.root {
++  display: flex;
++  flex-direction: column;
++
++  width: 100%;
++  height: 100%;
++  min-height: 0;
++
++  animation: rootIn 0.5s cubic-bezier(0.2, 1.2, 0.4, 1);
++}
++
++.header {
++  display: flex;
++  gap: 0.75rem;
++  align-items: center;
++
++  padding: 0.75rem 1rem;
++  border-bottom: 1px solid var(--color-borders);
++}
++
++.headerText {
++  min-width: 0;
++}
++
++.title {
++  margin: 0;
++  font-size: 1.125rem;
++  font-weight: var(--font-weight-medium);
++  line-height: 1.3;
++}
++
++.subtitle {
++  overflow: hidden;
++
++  font-size: 0.8125rem;
++  color: var(--color-text-secondary);
++  text-overflow: ellipsis;
++  white-space: nowrap;
++
++  animation: fadeIn 0.35s ease;
++}
++
++.scroll {
++  overflow: auto;
++  flex: 1;
++  min-height: 0;
++}
++
++.body {
++  display: flex;
++  flex-direction: column;
++  gap: 1rem;
++  padding: 1rem 1.25rem 1.5rem;
++}
++
++.tiles {
++  display: grid;
++  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
++  gap: 0.75rem;
++}
++
++.tile,
++.panel {
++  border-radius: 1.25rem;
++
++  background-color: var(--color-background);
++  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
++
++  animation: riseIn 0.55s cubic-bezier(0.2, 1.2, 0.4, 1) both;
++  animation-delay: calc(var(--stagger, 0) * 70ms);
++}
++
++.tile {
++  --tile-color: var(--color-primary);
++
++  position: relative;
++  overflow: hidden;
++  padding: 0.875rem 1rem;
++  transition: transform 0.25s cubic-bezier(0.2, 1.3, 0.4, 1), box-shadow 0.25s ease;
++
++  &:hover {
++    transform: translateY(-3px);
++    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.1);
++  }
++}
++
++.tilePositive {
++  --tile-color: var(--color-green);
++}
++
++.tileNegative {
++  --tile-color: var(--color-error);
++}
++
++.tileIcon {
++  position: absolute;
++  top: 0.75rem;
++  right: 0.875rem;
++
++  padding: 0.375rem;
++  border-radius: 50%;
++
++  font-size: 1.125rem;
++  color: var(--tile-color);
++
++  background-color: color-mix(in srgb, var(--tile-color) 12%, transparent);
++}
++
++.tileValue {
++  font-size: 1.75rem;
++  font-weight: var(--font-weight-medium);
++  font-variant-numeric: tabular-nums;
++  line-height: 1.2;
++}
++
++.tilePositive .tileValue,
++.tileNegative .tileValue {
++  color: var(--tile-color);
++}
++
++.tileLabel {
++  margin-top: 0.125rem;
++  font-size: 0.8125rem;
++  color: var(--color-text-secondary);
++}
++
++.columns {
++  display: grid;
++  grid-template-columns: minmax(0, 1.6fr) minmax(16rem, 1fr);
++  gap: 1rem;
++  align-items: start;
++}
++
++.mainColumn,
++.sideColumn {
++  display: flex;
++  flex-direction: column;
++  gap: 1rem;
++}
++
++.panel {
++  padding: 0.875rem 1rem 1rem;
++}
++
++.chartPanel {
++  padding: 0.5rem;
++
++  :global(.lovely-chart--container) {
++    font: inherit !important;
++    font-size: 13px !important;
++  }
++
++  :global(.lovely-chart--header) {
++    margin: 0 0.5rem;
++    font-weight: var(--font-weight-medium) !important;
++  }
++}
++
++.chart {
++  min-height: 20rem;
++  animation: fadeIn 0.6s ease 0.4s both;
++}
++
++.panelTitle {
++  margin: 0 0 0.75rem;
++  font-size: 0.9375rem;
++  font-weight: var(--font-weight-medium);
++}
++
++.link {
++  display: flex;
++  gap: 0.75rem;
++  align-items: center;
++
++  padding: 0.5rem 0;
++
++  animation: riseIn 0.5s cubic-bezier(0.2, 1.2, 0.4, 1) both;
++  animation-delay: calc(var(--stagger, 0) * 70ms);
++
++  & + & {
++    border-top: 1px solid var(--color-borders);
++  }
++}
++
++.linkIcon {
++  display: flex;
++  flex-shrink: 0;
++  align-items: center;
++  justify-content: center;
++
++  width: 2.25rem;
++  height: 2.25rem;
++  border-radius: 50%;
++
++  font-size: 1.25rem;
++  color: var(--color-primary);
++
++  background-color: rgba(var(--color-primary-shade-rgb), 0.12);
++}
++
++.linkBody {
++  flex: 1;
++  min-width: 0;
++}
++
++.linkTop {
++  display: flex;
++  gap: 0.75rem;
++  align-items: baseline;
++  margin-bottom: 0.375rem;
++}
++
++.linkUrl {
++  overflow: hidden;
++  flex: 1;
++
++  font-size: 0.9375rem;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.linkCount {
++  font-size: 0.9375rem;
++  font-weight: var(--font-weight-medium);
++  font-variant-numeric: tabular-nums;
++}
++
++.bar {
++  overflow: hidden;
++  display: block;
++
++  height: 0.375rem;
++  border-radius: 0.1875rem;
++
++  background-color: var(--color-interactive-element-hover);
++}
++
++.barFill {
++  transform-origin: left center;
++
++  display: block;
++
++  height: 100%;
++  border-radius: inherit;
++
++  background-color: var(--color-primary);
++
++  animation: grow 0.9s cubic-bezier(0.2, 1, 0.3, 1) both;
++  animation-delay: calc(0.25s + var(--stagger, 0) * 80ms);
++}
++
++.sources {
++  position: relative;
++  width: 10rem;
++  height: 10rem;
++  margin: 0 auto 0.75rem;
++}
++
++.donut {
++  transform: rotate(-90deg);
++  width: 100%;
++  height: 100%;
++}
++
++.donutTrack,
++.donutArc {
++  fill: none;
++  stroke-width: 12;
++}
++
++.donutTrack {
++  stroke: var(--color-interactive-element-hover);
++}
++
++.donutArc {
++  stroke-dasharray: var(--arc) var(--length);
++  stroke-linecap: round;
++  animation: donutIn 1.1s cubic-bezier(0.2, 1, 0.3, 1) 0.3s both;
++}
++
++.donutChannel {
++  background-color: var(--color-primary);
++  stroke: var(--color-primary);
++}
++
++.donutForwards {
++  background-color: #f5bd25;
++  stroke: #f5bd25;
++}
++
++.donutCenter {
++  position: absolute;
++  inset: 0;
++
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  justify-content: center;
++
++  animation: fadeIn 0.5s ease 0.6s both;
++
++  strong {
++    font-size: 1.5rem;
++    font-weight: var(--font-weight-medium);
++  }
++
++  span {
++    font-size: 0.75rem;
++    color: var(--color-text-secondary);
++  }
++}
++
++.legend {
++  display: flex;
++  flex-direction: column;
++  gap: 0.375rem;
++}
++
++.legendItem {
++  display: flex;
++  gap: 0.5rem;
++  align-items: center;
++  font-size: 0.875rem;
++
++  strong {
++    margin-inline-start: auto;
++    font-weight: var(--font-weight-medium);
++    font-variant-numeric: tabular-nums;
++  }
++}
++
++.legendDot {
++  width: 0.625rem;
++  height: 0.625rem;
++  border-radius: 50%;
++}
++
++.topPost {
++  cursor: pointer;
++
++  display: flex;
++  gap: 0.625rem;
++  align-items: center;
++
++  width: 100%;
++  padding: 0.5rem;
++  border: none;
++  border-radius: 0.75rem;
++
++  color: var(--color-text);
++  text-align: start;
++
++  background: none;
++
++  transition: background-color 0.2s ease, transform 0.2s ease;
++  animation: riseIn 0.5s cubic-bezier(0.2, 1.2, 0.4, 1) both;
++  animation-delay: calc(var(--stagger, 0) * 60ms);
++
++  &:hover {
++    transform: translateX(3px);
++    background-color: var(--color-interactive-element-hover);
++  }
++
++  &:focus {
++    outline: none;
++  }
++
++  &:focus-visible {
++    outline: 2px solid var(--color-primary);
++  }
++}
++
++.topPostCurrent {
++  cursor: default;
++  background-color: rgba(var(--color-primary-shade-rgb), 0.1);
++
++  &:hover {
++    transform: none;
++    background-color: rgba(var(--color-primary-shade-rgb), 0.1);
++  }
++}
++
++.topRank {
++  display: flex;
++  flex-shrink: 0;
++  align-items: center;
++  justify-content: center;
++
++  width: 1.5rem;
++  height: 1.5rem;
++  border-radius: 50%;
++
++  font-size: 0.8125rem;
++  font-weight: var(--font-weight-medium);
++  color: var(--color-text-secondary);
++
++  background-color: var(--color-interactive-element-hover);
++}
++
++.topPostCurrent .topRank {
++  color: var(--color-white);
++  background-color: var(--color-primary);
++}
++
++.topBody {
++  display: flex;
++  flex: 1;
++  flex-direction: column;
++  gap: 0.375rem;
++
++  min-width: 0;
++}
++
++.topTitle {
++  overflow: hidden;
++  font-size: 0.875rem;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.topCount {
++  font-size: 0.875rem;
++  font-weight: var(--font-weight-medium);
++  font-variant-numeric: tabular-nums;
++}
++
++@keyframes rootIn {
++  from {
++    transform: scale(0.94) translateY(24px);
++    opacity: 0;
++  }
++}
++
++@keyframes riseIn {
++  from {
++    transform: translateY(16px) scale(0.97);
++    opacity: 0;
++  }
++}
++
++@keyframes fadeIn {
++  from {
++    opacity: 0;
++  }
++}
++
++@keyframes grow {
++  from {
++    transform: scaleX(0);
++  }
++}
++
++@keyframes donutIn {
++  from {
++    stroke-dasharray: 0 var(--length);
++  }
++}
+diff --git a/src/components/modals/postInsights/PostInsightsModal.tsx b/src/components/modals/postInsights/PostInsightsModal.tsx
+new file mode 100644
+index 0000000..6019beb
+--- /dev/null
++++ b/src/components/modals/postInsights/PostInsightsModal.tsx
+@@ -0,0 +1,258 @@
++import { memo, useMemo } from '../../../lib/teact/teact';
++import { getActions, getGlobal, withGlobal } from '../../../global';
++
++import type { ApiChat, ApiMessage } from '../../../api/types';
++import type { TabState } from '../../../global/types';
++
++import { selectChat, selectChatMessages, selectWebPageFromMessage } from '../../../global/selectors';
++import buildClassName from '../../../util/buildClassName';
++import { getUrlDisplayPath } from '../../../util/featurePreview/linkClicks';
++import { formatDateTime } from '../../../util/localization/dateFormat';
++import { formatInteger, formatIntegerCompact } from '../../../util/text/textFormat';
++import { buildPostInsights } from './buildPostInsights';
++
++import useLang from '../../../hooks/useLang';
++import useLastCallback from '../../../hooks/useLastCallback';
++
++import Avatar from '../../common/Avatar';
++import Icon from '../../common/icons/Icon';
++import AnimatedNumber from './AnimatedNumber';
++import PostInsightsChart from './PostInsightsChart';
++import Modal, { ModalCloseButton } from '@gili/modal/Modal';
++
++import styles from './PostInsightsModal.module.scss';
++
++export type OwnProps = {
++  modal: NonNullable<TabState['postInsights']>;
++  isOpen: boolean;
++};
++
++type StateProps = {
++  chat?: ApiChat;
++  message?: ApiMessage;
++  messagesById?: Record<number, ApiMessage>;
++};
++
++const DONUT_RADIUS = 42;
++const DONUT_LENGTH = 2 * Math.PI * DONUT_RADIUS;
++
++const PostInsightsModal = ({
++  modal, isOpen, chat, message, messagesById,
++}: OwnProps & StateProps) => {
++  const { closePostInsights, openPostInsights } = getActions();
++  const lang = useLang();
++
++  const insights = useMemo(() => {
++    if (!message) return undefined;
++    const global = getGlobal();
++    return buildPostInsights(
++      message,
++      Object.values(messagesById || {}),
++      (item) => selectWebPageFromMessage(global, item),
++    );
++  }, [message, messagesById]);
++
++  const handleClose = useLastCallback(() => {
++    closePostInsights();
++  });
++
++  const formatCount = useLastCallback((value: number) => formatInteger(Math.round(value)));
++  const formatPercent = useLastCallback((value: number) => `${value.toFixed(1)}%`);
++  const formatDelta = useLastCallback((value: number) => `${value >= 0 ? '+' : '−'}${Math.abs(Math.round(value))}%`);
++
++  function renderContent() {
++    if (!message || !insights) return undefined;
++    const {
++      views, linkClicks, averageClicks, topPosts,
++    } = insights;
++    const { clicks, uniqueClicks, links } = linkClicks;
++    const fromForwards = linkClicks.clicksFromForwards || 0;
++    const fromChannel = clicks - fromForwards;
++    const clickThroughRate = views ? (uniqueClicks / views) * 100 : 0;
++    const delta = averageClicks ? ((clicks - averageClicks) / averageClicks) * 100 : undefined;
++    const maxLinkClicks = Math.max(...links.map((link) => link.clicks));
++    const maxTopClicks = topPosts[0]?.clicks || 1;
++    const channelArc = clicks ? (fromChannel / clicks) * DONUT_LENGTH : 0;
++
++    const tiles = [
++      { key: 'views', icon: 'eye', label: lang('PostInsightsViews'), value: views, format: formatCount },
++      { key: 'clicks', icon: 'link', label: lang('PostInsightsClicks'), value: clicks, format: formatCount },
++      {
++        key: 'ctr', icon: 'stats', label: lang('PostInsightsCtr'), value: clickThroughRate, format: formatPercent,
++      },
++    ] as const;
++
++    return (
++      <div key={message.id} className={styles.body}>
++        <div className={styles.tiles}>
++          {tiles.map((tile, index) => (
++            <div key={tile.key} className={styles.tile} style={`--stagger: ${index}`}>
++              <Icon name={tile.icon} className={styles.tileIcon} />
++              <div className={styles.tileValue}>
++                <AnimatedNumber value={tile.value} format={tile.format} delay={index * 80} />
++              </div>
++              <div className={styles.tileLabel}>{tile.label}</div>
++            </div>
++          ))}
++          {delta !== undefined && (
++            <div
++              className={buildClassName(styles.tile, delta >= 0 ? styles.tilePositive : styles.tileNegative)}
++              style="--stagger: 3"
++            >
++              <Icon name={delta >= 0 ? 'up' : 'down'} className={styles.tileIcon} />
++              <div className={styles.tileValue}>
++                <AnimatedNumber value={delta} format={formatDelta} delay={240} />
++              </div>
++              <div className={styles.tileLabel}>{lang('PostInsightsVsAverage')}</div>
++            </div>
++          )}
++        </div>
++
++        <div className={styles.columns}>
++          <div className={styles.mainColumn}>
++            <section className={styles.panel} style="--stagger: 4">
++              <h3 className={styles.panelTitle}>{lang('PostInsightsLinks')}</h3>
++              {links.map((link, index) => (
++                <div key={link.url} className={styles.link} title={link.url} style={`--stagger: ${index + 5}`}>
++                  <div className={styles.linkIcon}><Icon name="link" /></div>
++                  <div className={styles.linkBody}>
++                    <div className={styles.linkTop}>
++                      <span className={styles.linkUrl} dir="ltr">{getUrlDisplayPath(link.url)}</span>
++                      <span className={styles.linkCount}>{formatInteger(link.clicks)}</span>
++                    </div>
++                    <div className={styles.bar}>
++                      <div
++                        className={styles.barFill}
++                        style={`width: ${(link.clicks / maxLinkClicks) * 100}%; --stagger: ${index + 5}`}
++                      />
++                    </div>
++                  </div>
++                </div>
++              ))}
++            </section>
++            <section className={buildClassName(styles.panel, styles.chartPanel)} style="--stagger: 6">
++              <PostInsightsChart key={message.id} graph={insights.graph} title={lang('PostInsightsByHour')} />
++            </section>
++          </div>
++
++          <div className={styles.sideColumn}>
++            <section className={styles.panel} style="--stagger: 5">
++              <h3 className={styles.panelTitle}>{lang('PostInsightsSources')}</h3>
++              <div className={styles.sources}>
++                <svg className={styles.donut} viewBox="0 0 100 100" aria-hidden>
++                  <circle className={styles.donutTrack} cx="50" cy="50" r={DONUT_RADIUS} />
++                  <circle
++                    className={buildClassName(styles.donutArc, styles.donutForwards)}
++                    cx="50"
++                    cy="50"
++                    r={DONUT_RADIUS}
++                    style={`--arc: ${DONUT_LENGTH}; --length: ${DONUT_LENGTH}`}
++                  />
++                  <circle
++                    className={buildClassName(styles.donutArc, styles.donutChannel)}
++                    cx="50"
++                    cy="50"
++                    r={DONUT_RADIUS}
++                    style={`--arc: ${channelArc}; --length: ${DONUT_LENGTH}`}
++                  />
++                </svg>
++                <div className={styles.donutCenter}>
++                  <strong>{formatIntegerCompact(lang, clicks)}</strong>
++                  <span>{lang('PostInsightsClicks')}</span>
++                </div>
++              </div>
++              <div className={styles.legend}>
++                <div className={styles.legendItem}>
++                  <span className={buildClassName(styles.legendDot, styles.donutChannel)} />
++                  {lang('PostInsightsFromChannel')}
++                  <strong>{formatInteger(fromChannel)}</strong>
++                </div>
++                <div className={styles.legendItem}>
++                  <span className={buildClassName(styles.legendDot, styles.donutForwards)} />
++                  {lang('PostInsightsFromForwards')}
++                  <strong>{formatInteger(fromForwards)}</strong>
++                </div>
++              </div>
++            </section>
++
++            <section className={styles.panel} style="--stagger: 7">
++              <h3 className={styles.panelTitle}>{lang('PostInsightsTopPosts')}</h3>
++              {topPosts.map((item, index) => {
++                const isCurrent = item.message.id === message.id;
++                return (
++                  <button
++                    key={item.message.id}
++                    type="button"
++                    className={buildClassName(styles.topPost, isCurrent && styles.topPostCurrent)}
++                    style={`--stagger: ${index + 8}`}
++                    onClick={() => !isCurrent && openPostInsights({ chatId: modal.chatId, messageId: item.message.id })}
++                  >
++                    <span className={styles.topRank}>{index + 1}</span>
++                    <span className={styles.topBody}>
++                      <span className={styles.topTitle}>{getFirstLine(item.message)}</span>
++                      <span className={styles.bar}>
++                        <span
++                          className={styles.barFill}
++                          style={`width: ${(item.clicks / maxTopClicks) * 100}%; --stagger: ${index + 8}`}
++                        />
++                      </span>
++                    </span>
++                    <span className={styles.topCount}>{formatIntegerCompact(lang, item.clicks)}</span>
++                  </button>
++                );
++              })}
++            </section>
++          </div>
++        </div>
++      </div>
++    );
++  }
++
++  return (
++    <Modal
++      isOpen={isOpen}
++      width="wide"
++      height="tall"
++      dialogClassName={styles.dialog}
++      contentClassName={styles.content}
++      noScrollable
++      noContentInlinePadding
++      ariaLabel={lang('PostInsights')}
++      onClose={handleClose}
++    >
++      <div className={styles.root}>
++        <header className={styles.header}>
++          <ModalCloseButton />
++          {chat && <Avatar size="small" peer={chat} />}
++          <div className={styles.headerText}>
++            <h2 className={styles.title}>{lang('PostInsights')}</h2>
++            {message && (
++              <div key={message.id} className={styles.subtitle}>
++                {`${getFirstLine(message)} · ${
++                  formatDateTime(lang, new Date(message.date * 1000), { date: 'short', time: 'short' })}`}
++              </div>
++            )}
++          </div>
++        </header>
++        <div className={styles.scroll}>{renderContent()}</div>
++      </div>
++    </Modal>
++  );
++};
++
++function getFirstLine(message: ApiMessage) {
++  return message.content.text?.text.split('\n').find((line) => line.trim()) || '';
++}
++
++export default memo(withGlobal<OwnProps>(
++  (global, { modal }): Complete<StateProps> => {
++    const { chatId, messageId } = modal;
++    const messagesById = selectChatMessages(global, chatId);
++
++    return {
++      chat: selectChat(global, chatId),
++      message: messagesById?.[messageId],
++      messagesById,
++    };
++  },
++)(PostInsightsModal));
+diff --git a/src/components/modals/postInsights/buildPostInsights.ts b/src/components/modals/postInsights/buildPostInsights.ts
+new file mode 100644
+index 0000000..9beb9e9
+--- /dev/null
++++ b/src/components/modals/postInsights/buildPostInsights.ts
+@@ -0,0 +1,56 @@
++import type {
++  ApiMessage, ApiPostLinkClicks, ApiWebPage, StatisticsGraph,
++} from '../../../api/types';
++
++import { simulatePostLinkClicks, simulatePostLinkClickTotals } from '../../../util/featurePreview/linkClicks';
++
++export type PostInsights = {
++  views: number;
++  linkClicks: ApiPostLinkClicks;
++  graph: StatisticsGraph;
++  // Average link clicks of the other posts with links, as the channel statistics would report it
++  averageClicks?: number;
++  topPosts: { message: ApiMessage; clicks: number }[];
++};
++
++const TOP_POSTS_COUNT = 5;
++
++/**
++ * Gathers what the proposed post insights show. Link clicks come from the preview stand-in until the server reports
++ * them in `stats.messageStats` and in the recent posts of `stats.broadcastStats`.
++ */
++export function buildPostInsights(
++  message: ApiMessage,
++  channelMessages: ApiMessage[],
++  getWebPage: (message: ApiMessage) => ApiWebPage | undefined,
++): PostInsights | undefined {
++  const getWebPageUrl = (item: ApiMessage) => {
++    const webPage = getWebPage(item);
++    return webPage?.webpageType === 'full' ? webPage.url : undefined;
++  };
++
++  const simulated = simulatePostLinkClicks(message, message.viewsCount, getWebPageUrl(message));
++  if (!simulated) return undefined;
++
++  const ranked = channelMessages
++    .filter((item) => !item.isScheduled && item.viewsCount)
++    .map((item) => ({
++      message: item,
++      clicks: simulatePostLinkClickTotals(item, item.viewsCount, getWebPageUrl(item))?.clicks,
++    }))
++    .filter((item): item is { message: ApiMessage; clicks: number } => item.clicks !== undefined)
++    .sort((a, b) => b.clicks - a.clicks);
++
++  const others = ranked.filter((item) => item.message.id !== message.id);
++  const averageClicks = others.length
++    ? others.reduce((sum, item) => sum + item.clicks, 0) / others.length
++    : undefined;
++
++  return {
++    views: message.viewsCount || 0,
++    linkClicks: simulated.linkClicks,
++    graph: simulated.linkClicksGraph,
++    averageClicks,
++    topPosts: ranked.slice(0, TOP_POSTS_COUNT),
++  };
++}
+diff --git a/src/components/right/statistics/MessageStatistics.tsx b/src/components/right/statistics/MessageStatistics.tsx
+index 0bb9327..9b0ff9f 100644
+--- a/src/components/right/statistics/MessageStatistics.tsx
++++ b/src/components/right/statistics/MessageStatistics.tsx
+@@ -24,6 +24,7 @@ import useStatisticsCharts from './hooks/useStatisticsCharts';
+ import Island, { IslandTitle } from '../../gili/layout/Island';
+ import InfiniteScroll from '../../ui/InfiniteScroll';
+ import Loading from '../../ui/Loading';
++import StatisticsLinkClicks from './StatisticsLinkClicks';
+ import StatisticsMessagePublicForward from './StatisticsMessagePublicForward';
+ import StatisticsOverview from './StatisticsOverview';
+ 
+@@ -32,6 +33,7 @@ import styles from './Statistics.module.scss';
+ const GRAPH_TITLES: Record<string, RegularLangKey> = {
+   viewsGraph: 'StatsMessageInteractionsTitle',
+   reactionsGraph: 'Reactions',
++  linkClicksGraph: 'StatsLinkClicksGraph',
+ };
+ const GRAPHS = Object.keys(GRAPH_TITLES) as (keyof ApiPostStatistics)[];
+ 
+@@ -178,6 +180,10 @@ function MessageStatistics({
+         <StatisticsOverview statistics={statistics} type="message" />
+       </Island>
+ 
++      {statistics.linkClicks && (
++        <StatisticsLinkClicks linkClicks={statistics.linkClicks} viewsCount={statistics.viewsCount} />
++      )}
++
+       {(!loadedChartsRef.current.size || !statistics.publicForwardsData) && <Loading />}
+ 
+       <div ref={containerRef} className={styles.graphContainer} data-stricterdom-ignore>
+diff --git a/src/components/right/statistics/StatisticsLinkClicks.module.scss b/src/components/right/statistics/StatisticsLinkClicks.module.scss
+new file mode 100644
+index 0000000..d27107e
+--- /dev/null
++++ b/src/components/right/statistics/StatisticsLinkClicks.module.scss
+@@ -0,0 +1,87 @@
++.root {
++  margin-top: 1rem;
++}
++
++.links {
++  padding: 0 0.5rem 0.25rem;
++}
++
++.link {
++  display: flex;
++  gap: 0.75rem;
++  align-items: center;
++  padding: 0.5rem 0;
++
++  & + & {
++    border-top: 1px solid var(--color-borders);
++  }
++}
++
++.icon {
++  display: flex;
++  flex-shrink: 0;
++  align-items: center;
++  justify-content: center;
++
++  width: 2.25rem;
++  height: 2.25rem;
++  border-radius: 50%;
++
++  font-size: 1.25rem;
++  color: var(--color-primary);
++
++  background-color: rgba(var(--color-primary-shade-rgb), 0.12);
++}
++
++.body {
++  flex: 1;
++  min-width: 0;
++}
++
++.bottom {
++  display: flex;
++  gap: 0.5rem;
++  align-items: center;
++  margin-top: 0.375rem;
++}
++
++.url {
++  overflow: hidden;
++
++  font-size: 0.9375rem;
++  color: var(--color-text);
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.count {
++  font-size: 0.875rem;
++  font-weight: var(--font-weight-medium);
++  font-variant-numeric: tabular-nums;
++}
++
++.bar {
++  overflow: hidden;
++  flex: 1;
++
++  height: 0.25rem;
++  border-radius: 0.125rem;
++
++  background-color: var(--color-borders);
++}
++
++.barFill {
++  height: 100%;
++  border-radius: inherit;
++  background-color: var(--color-primary);
++}
++
++.share {
++  flex-shrink: 0;
++
++  min-width: 2.25rem;
++
++  font-size: 0.8125rem;
++  color: var(--color-text-secondary);
++  text-align: end;
++}
+diff --git a/src/components/right/statistics/StatisticsLinkClicks.tsx b/src/components/right/statistics/StatisticsLinkClicks.tsx
+new file mode 100644
+index 0000000..de42fc1
+--- /dev/null
++++ b/src/components/right/statistics/StatisticsLinkClicks.tsx
+@@ -0,0 +1,77 @@
++import { memo, useMemo } from '../../../lib/teact/teact';
++
++import type { ApiPostLinkClicks } from '../../../api/types';
++import type { LinkClicksOverview } from './StatisticsOverview';
++
++import { getUrlDisplayPath } from '../../../util/featurePreview/linkClicks';
++import { formatInteger } from '../../../util/text/textFormat';
++
++import useLang from '../../../hooks/useLang';
++
++import Icon from '../../common/icons/Icon';
++import Island, { IslandDescription, IslandTitle } from '../../gili/layout/Island';
++import StatisticsOverview from './StatisticsOverview';
++
++import styles from './StatisticsLinkClicks.module.scss';
++
++type OwnProps = {
++  linkClicks: ApiPostLinkClicks;
++  viewsCount?: number;
++};
++
++const StatisticsLinkClicks = ({ linkClicks, viewsCount }: OwnProps) => {
++  const lang = useLang();
++  const { clicks, uniqueClicks, links } = linkClicks;
++
++  const overview = useMemo<LinkClicksOverview>(() => {
++    const total = viewsCount || 0;
++    return {
++      clicks,
++      uniqueClicks,
++      linksCount: links.length,
++      clickThroughRate: {
++        part: uniqueClicks,
++        total,
++        percentage: total ? ((uniqueClicks / total) * 100).toFixed(1) : '0',
++      },
++    };
++  }, [clicks, uniqueClicks, links.length, viewsCount]);
++
++  const maxClicks = links.reduce((max, link) => Math.max(max, link.clicks), 0);
++
++  return (
++    <div className={styles.root}>
++      <IslandTitle>{lang('StatsLinkClicks')}</IslandTitle>
++      <Island>
++        <StatisticsOverview statistics={overview} type="linkClicks" />
++        <div className={styles.links}>
++          {links.map(({ url, clicks: linkClicksCount }) => {
++            const share = clicks ? Math.round((linkClicksCount / clicks) * 100) : 0;
++            const barWidth = maxClicks ? (linkClicksCount / maxClicks) * 100 : 0;
++
++            return (
++              <div key={url} className={styles.link} title={url}>
++                <div className={styles.icon}>
++                  <Icon name="link" />
++                </div>
++                <div className={styles.body}>
++                  <div className={styles.url} dir="ltr">{getUrlDisplayPath(url)}</div>
++                  <div className={styles.bottom}>
++                    <div className={styles.bar}>
++                      <div className={styles.barFill} style={`width: ${barWidth}%`} />
++                    </div>
++                    <span className={styles.count}>{formatInteger(linkClicksCount)}</span>
++                    <span className={styles.share}>{lang('StatsLinkClicksShare', { percent: share })}</span>
++                  </div>
++                </div>
++              </div>
++            );
++          })}
++        </div>
++      </Island>
++      <IslandDescription>{lang('StatsLinkClicksDescription')}</IslandDescription>
++    </div>
++  );
++};
++
++export default memo(StatisticsLinkClicks);
+diff --git a/src/components/right/statistics/StatisticsOverview.tsx b/src/components/right/statistics/StatisticsOverview.tsx
+index 3c27d04..56239de 100644
+--- a/src/components/right/statistics/StatisticsOverview.tsx
++++ b/src/components/right/statistics/StatisticsOverview.tsx
+@@ -3,6 +3,7 @@ import { memo } from '../../../lib/teact/teact';
+ import type {
+   ApiBoostStatistics, ApiChannelMonetizationStatistics,
+   ApiChannelStatistics, ApiGroupStatistics, ApiPostStatistics, ApiTypeCurrencyAmount, StatisticsOverviewItem,
++  StatisticsOverviewPercentage,
+ } from '../../../api/types';
+ import type { RegularLangKey } from '../../../types/language';
+ 
+@@ -81,6 +82,17 @@ const STORY_OVERVIEW: OverviewCell[][] = [
+   ],
+ ];
+ 
++const LINK_CLICKS_OVERVIEW: OverviewCell[][] = [
++  [
++    { name: 'clicks', title: 'StatsLinkClicksTotal', isPlain: true },
++    { name: 'clickThroughRate', title: 'StatsLinkClicksRate', isPercentage: true },
++  ],
++  [
++    { name: 'uniqueClicks', title: 'StatsLinkClicksUnique', isPlain: true },
++    { name: 'linksCount', title: 'StatsLinkClicksLinks', isPlain: true },
++  ],
++];
++
+ const BOOST_OVERVIEW: OverviewCell[][] = [
+   [
+     { name: 'level', title: 'StatsBoostsLevel', isPlain: true },
+@@ -98,7 +110,14 @@ const BOOST_OVERVIEW: OverviewCell[][] = [
+   ],
+ ];
+ 
+-type StatisticsType = 'channel' | 'group' | 'message' | 'boost' | 'story' | 'monetization';
++type StatisticsType = 'channel' | 'group' | 'message' | 'linkClicks' | 'boost' | 'story' | 'monetization';
++
++export type LinkClicksOverview = {
++  clicks: number;
++  uniqueClicks: number;
++  linksCount: number;
++  clickThroughRate: StatisticsOverviewPercentage;
++};
+ 
+ const DEFAULT_VALUE = 0;
+ 
+@@ -111,6 +130,7 @@ export type OwnProps = {
+     ApiChannelStatistics |
+     ApiGroupStatistics |
+     ApiPostStatistics |
++    LinkClicksOverview |
+     ApiBoostStatistics |
+     ApiChannelMonetizationStatistics;
+   subtitle?: React.ReactNode;
+@@ -288,6 +308,8 @@ function getSchemaByType(type: StatisticsType) {
+       return GROUP_OVERVIEW;
+     case 'message':
+       return MESSAGE_OVERVIEW;
++    case 'linkClicks':
++      return LINK_CLICKS_OVERVIEW;
+     case 'boost':
+       return BOOST_OVERVIEW;
+     case 'story':
+diff --git a/src/config.ts b/src/config.ts
+index 554bbaa..d4c6504 100644
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -39,12 +39,19 @@ export const PAGE_TITLE_TAURI = 'Telegram Air';
+ export const TELEGRAM_API_ID = Number(import.meta.env.TG_TELEGRAM_API_ID);
+ export const TELEGRAM_API_HASH = import.meta.env.TG_TELEGRAM_API_HASH;
+ export const TEST_SESSION = import.meta.env.TG_TEST_SESSION;
++// Fills data the server does not provide yet for proposed post insights (link clicks).
++// `FEATURE_PREVIEW=demo` builds a page that always runs the offline demo, as on the published live demos.
++const FEATURE_PREVIEW_MODE = import.meta.env.TG_FEATURE_PREVIEW;
++export const IS_FEATURE_PREVIEW = FEATURE_PREVIEW_MODE === '1' || FEATURE_PREVIEW_MODE === 'demo';
++export const IS_FEATURE_PREVIEW_DEMO = IS_FEATURE_PREVIEW && (FEATURE_PREVIEW_MODE === 'demo'
++  || (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('demo')));
+ 
+ export const SESSION_LEGACY_USER_KEY = 'user_auth';
+ export const SESSION_ACCOUNT_PREFIX = 'account';
+ 
+ export const MULTIACCOUNT_MAX_SLOTS = 6;
+-export const GLOBAL_STATE_CACHE_DISABLED = false;
++// The offline demo always starts from its sample channel
++export const GLOBAL_STATE_CACHE_DISABLED = IS_FEATURE_PREVIEW_DEMO;
+ export const GLOBAL_STATE_CACHE_PREFIX = 'tt-global-state';
+ export const SHARED_STATE_CACHE_KEY = 'tt-shared-state';
+ export const GLOBAL_STATE_CACHE_USER_LIST_LIMIT = 500;
+diff --git a/src/global/actions/api/initial.ts b/src/global/actions/api/initial.ts
+index 843f1bd..b342b4e 100644
+--- a/src/global/actions/api/initial.ts
++++ b/src/global/actions/api/initial.ts
+@@ -1,3 +1,4 @@
++import type { ApiInitialArgs } from '../../../api/types';
+ import type { ActionReturnType } from '../../types';
+ import { ManagementProgress } from '../../../types';
+ 
+@@ -16,6 +17,7 @@ import {
+ } from '../../../util/browser/windowEnvironment';
+ import * as cacheApi from '../../../util/cacheApi';
+ import { getCurrentTabId } from '../../../util/establishMultitabRole';
++import { IS_FEATURE_PREVIEW_DEMO } from '../../../util/featurePreview/demo';
+ import {
+   ACCOUNT_SLOT, getAccountsInfo, getAccountSlotUrl, getFirstLoggedInAccountSlot,
+ } from '../../../util/multiaccount';
+@@ -38,6 +40,7 @@ import {
+ } from '../../../util/sessions';
+ import { clearPlaintextStoryRecords, clearStoryRecords } from '../../../util/storyDrafts';
+ import { cancelAllStoryUploads } from '../../../util/storyUploadQueue';
++import { updatePeerColors } from '../../../util/theme';
+ import { clearWallpaperBlobs } from '../../../util/wallpaper/storage';
+ import { interruptWebLogin, rejectWebLogin, resolveWebLogin } from '../../../util/webLogin';
+ import { webLoginHandoffPromise } from '../../../util/webLoginHandoff';
+@@ -46,6 +49,7 @@ import {
+   callApi, callApiLocal, closeApi, initApi, setShouldEnableDebugLog,
+ } from '../../../api/gramjs';
+ import { removeGlobalFromCache, removeSharedStateFromCache } from '../../cache';
++import { buildFeaturePreviewDemoGlobal } from '../../featurePreviewDemo';
+ import {
+   addActionHandler, getGlobal, setGlobal,
+ } from '../../index';
+@@ -63,6 +67,15 @@ let isInitializingApi = false;
+ const API_DESTROY_TIMEOUT_MS = 3000;
+ 
+ addActionHandler('initApi', async (global, actions): Promise<void> => {
++  if (IS_FEATURE_PREVIEW_DEMO) {
++    global = buildFeaturePreviewDemoGlobal(global);
++    setGlobal(global);
++    updatePeerColors({});
++    // Registers the update handler only: the demo answers requests itself and never connects
++    void initApi(actions.apiUpdate, {} as ApiInitialArgs);
++    return;
++  }
++
+   if (isInitializingApi) return;
+   isInitializingApi = true;
+   try {
+diff --git a/src/global/actions/api/statistics.ts b/src/global/actions/api/statistics.ts
+index d9cee71..064ad03 100644
+--- a/src/global/actions/api/statistics.ts
++++ b/src/global/actions/api/statistics.ts
+@@ -1,4 +1,6 @@
++import { IS_FEATURE_PREVIEW } from '../../../config';
+ import { getCurrentTabId } from '../../../util/establishMultitabRole';
++import { simulatePostLinkClicks } from '../../../util/featurePreview/linkClicks';
+ import { callApi } from '../../../api/gramjs';
+ import { addActionHandler, getGlobal, setGlobal } from '../../index';
+ import {
+@@ -16,6 +18,7 @@ import {
+   selectPeer,
+   selectPeerStory,
+   selectTabState,
++  selectWebPageFromMessage,
+ } from '../../selectors';
+ 
+ addActionHandler('loadStatistics', async (global, actions, payload): Promise<void> => {
+@@ -97,17 +100,24 @@ addActionHandler('loadMessageStatistics', async (global, actions, payload): Prom
+ 
+   global = getGlobal();
+ 
++  const message = selectChatMessages(global, chatId)[messageId];
+   const {
+     viewsCount,
+     forwardsCount,
+     reactions,
+-  } = selectChatMessages(global, chatId)[messageId] || {};
++  } = message || {};
+   result.viewsCount = viewsCount;
+   result.forwardsCount = forwardsCount;
+   result.reactionsCount = reactions?.results
+     ? reactions?.results.reduce((acc, reaction) => acc + reaction.count, 0)
+     : undefined;
+ 
++  if (IS_FEATURE_PREVIEW && message && !result.linkClicks) {
++    const webPage = selectWebPageFromMessage(global, message);
++    const webPageUrl = webPage?.webpageType === 'full' ? webPage.url : undefined;
++    Object.assign(result, simulatePostLinkClicks(message, viewsCount, webPageUrl));
++  }
++
+   global = updateMessageStatistics(global, result, tabId);
+   setGlobal(global);
+ 
+diff --git a/src/global/actions/ui/misc.ts b/src/global/actions/ui/misc.ts
+index e168d8c..c2ce91c 100644
+--- a/src/global/actions/ui/misc.ts
++++ b/src/global/actions/ui/misc.ts
+@@ -211,6 +211,30 @@ addActionHandler('toggleMessageStatistics', (global, actions, payload): ActionRe
+   }, tabId);
+ });
+ 
++addActionHandler('openPostInsights', (global, actions, payload): ActionReturnType => {
++  const { chatId, messageId, tabId = getCurrentTabId() } = payload;
++  return updateTabState(global, { postInsights: { chatId, messageId } }, tabId);
++});
++
++addActionHandler('closePostInsights', (global, actions, payload): ActionReturnType => {
++  const { tabId = getCurrentTabId() } = payload || {};
++  return updateTabState(global, { postInsights: undefined }, tabId);
++});
++
++addActionHandler('openMessageStatistics', (global, actions, payload): ActionReturnType => {
++  const { tabId = getCurrentTabId(), messageId } = payload;
++  return updateTabState(global, {
++    isStatisticsShown: true,
++    statistics: {
++      ...selectTabState(global, tabId).statistics,
++      currentMessageId: messageId,
++      currentMessage: undefined,
++      currentStoryId: undefined,
++      currentStory: undefined,
++    },
++  }, tabId);
++});
++
+ addActionHandler('toggleStoryStatistics', (global, actions, payload): ActionReturnType => {
+   const { tabId = getCurrentTabId(), storyId } = payload || {};
+   return updateTabState(global, {
+diff --git a/src/global/featurePreviewDemo.ts b/src/global/featurePreviewDemo.ts
+new file mode 100644
+index 0000000..5531aa1
+--- /dev/null
++++ b/src/global/featurePreviewDemo.ts
+@@ -0,0 +1,97 @@
++import type { ApiChat } from '../api/types';
++import type { GlobalState } from './types';
++import { MAIN_THREAD_ID } from '../api/types';
++
++import {
++  buildDemoMessages, buildDemoUser, DEMO_ADMIN_RIGHTS, DEMO_CHANNEL_ID, DEMO_CO_ADMIN_ID, DEMO_CURRENT_USER_ID,
++} from '../util/featurePreview/demo';
++import { updateThreadInfo, updateThreadReadState } from './reducers/threads';
++import {
++  addChatMessagesById, addChats, addUsers, replaceChatListIds, updateChatFullInfo, updateListedIds,
++} from './reducers';
++
++const HOUR = 3600;
++
++/** Fills the state with the sample channel of the offline demo, see `util/featurePreview/demo` */
++export function buildFeaturePreviewDemoGlobal<T extends GlobalState>(global: T): T {
++  const now = Math.floor(Date.now() / 1000);
++
++  global = {
++    ...global,
++    currentUserId: DEMO_CURRENT_USER_ID,
++    connectionState: 'connectionStateReady',
++    isSynced: true,
++    isSyncing: false,
++    auth: {
++      ...global.auth,
++      state: 'authorizationStateReady',
++    },
++  };
++
++  global = addUsers(global, {
++    [DEMO_CURRENT_USER_ID]: buildDemoUser(DEMO_CURRENT_USER_ID, 'Emanuele', 'Esposito', true),
++    [DEMO_CO_ADMIN_ID]: buildDemoUser(DEMO_CO_ADMIN_ID, 'Alex', 'Bianchi'),
++  });
++
++  const channel: ApiChat = {
++    id: DEMO_CHANNEL_ID,
++    type: 'chatTypeChannel',
++    title: 'Emanuele Tech',
++    membersCount: 12840,
++    isOwner: true,
++    adminRights: DEMO_ADMIN_RIGHTS,
++    usernames: [{ username: 'emanuele_tech_demo', isActive: true, isEditable: true }],
++    hasUsername: true,
++    creationDate: now - 400 * 24 * HOUR,
++    color: { type: 'regular', color: 5 },
++  };
++  global = addChats(global, { [DEMO_CHANNEL_ID]: channel });
++  global = replaceChatListIds(global, 'active', [DEMO_CHANNEL_ID]);
++  global = {
++    ...global,
++    chats: {
++      ...global.chats,
++      isFullyLoaded: { ...global.chats.isFullyLoaded, active: true, archived: true },
++    },
++  };
++
++  global = updateChatFullInfo(global, DEMO_CHANNEL_ID, {
++    about: '3D printing, digital innovations and AI, electric vehicles.',
++    canViewStatistics: true,
++    statisticsDcId: 2,
++    adminMembersById: {
++      [DEMO_CURRENT_USER_ID]: { userId: DEMO_CURRENT_USER_ID, isOwner: true, adminRights: DEMO_ADMIN_RIGHTS },
++      [DEMO_CO_ADMIN_ID]: {
++        userId: DEMO_CO_ADMIN_ID, isAdmin: true, adminRights: DEMO_ADMIN_RIGHTS, promotedByUserId: DEMO_CURRENT_USER_ID,
++      },
++    },
++  });
++
++  const messages = buildDemoMessages(now);
++  global = addChatMessagesById(global, DEMO_CHANNEL_ID, Object.fromEntries(messages.map((m) => [m.id, m])));
++  const lastMessageId = messages[messages.length - 1].id;
++  global = updateThreadInfo(global, {
++    isCommentsInfo: false,
++    chatId: DEMO_CHANNEL_ID,
++    threadId: MAIN_THREAD_ID,
++    messagesCount: messages.length,
++    lastMessageId,
++  });
++  global = updateThreadReadState(global, DEMO_CHANNEL_ID, MAIN_THREAD_ID, {
++    lastReadInboxMessageId: lastMessageId,
++    lastReadOutboxMessageId: lastMessageId,
++  });
++  global = updateListedIds(global, DEMO_CHANNEL_ID, MAIN_THREAD_ID, messages.map(({ id }) => id));
++  global = {
++    ...global,
++    chats: {
++      ...global.chats,
++      lastMessageIds: {
++        ...global.chats.lastMessageIds,
++        all: { ...global.chats.lastMessageIds.all, [DEMO_CHANNEL_ID]: lastMessageId },
++      },
++    },
++  };
++
++  return global;
++}
+diff --git a/src/global/types/actions.ts b/src/global/types/actions.ts
+index da7abfe..7d93155 100644
+--- a/src/global/types/actions.ts
++++ b/src/global/types/actions.ts
+@@ -1008,6 +1008,14 @@ export interface ActionPayloads {
+   toggleMessageStatistics: ({
+     messageId?: number;
+   } & WithTabId) | undefined;
++  openPostInsights: {
++    chatId: string;
++    messageId: number;
++  } & WithTabId;
++  closePostInsights: WithTabId | undefined;
++  openMessageStatistics: {
++    messageId: number;
++  } & WithTabId;
+   toggleStoryStatistics: ({
+     storyId?: number;
+   } & WithTabId) | undefined;
+diff --git a/src/global/types/tabState.ts b/src/global/types/tabState.ts
+index a854a26..b944560 100644
+--- a/src/global/types/tabState.ts
++++ b/src/global/types/tabState.ts
+@@ -617,6 +617,10 @@ export type TabState = {
+ 
+   safeLinkModalUrl?: string;
+   safeLinkModalIsWidget?: boolean;
++  postInsights?: {
++    chatId: string;
++    messageId: number;
++  };
+   mapModal?: {
+     point: ApiGeoPoint;
+     zoom?: number;
+diff --git a/src/types/language.d.ts b/src/types/language.d.ts
+index be7bbeb..4703974 100644
+--- a/src/types/language.d.ts
++++ b/src/types/language.d.ts
+@@ -146,6 +146,24 @@ export interface LangPair {
+   'StatsMessageViews': undefined;
+   'StatsMessagePrivateShares': undefined;
+   'StatsMessagePublicShares': undefined;
++  'PostInsights': undefined;
++  'PostInsightsViews': undefined;
++  'PostInsightsClicks': undefined;
++  'PostInsightsCtr': undefined;
++  'PostInsightsVsAverage': undefined;
++  'PostInsightsLinks': undefined;
++  'PostInsightsByHour': undefined;
++  'PostInsightsSources': undefined;
++  'PostInsightsFromChannel': undefined;
++  'PostInsightsFromForwards': undefined;
++  'PostInsightsTopPosts': undefined;
++  'StatsLinkClicks': undefined;
++  'StatsLinkClicksTotal': undefined;
++  'StatsLinkClicksUnique': undefined;
++  'StatsLinkClicksRate': undefined;
++  'StatsLinkClicksLinks': undefined;
++  'StatsLinkClicksGraph': undefined;
++  'StatsLinkClicksDescription': undefined;
+   'StatsGroupMembers': undefined;
+   'StatsGroupMessages': undefined;
+   'StatsGroupViewers': undefined;
+@@ -3879,6 +3897,9 @@ export interface LangPairWithVariables<V = LangVariable> {
+     'limit4': V;
+     'limit5': V;
+   };
++  'StatsLinkClicksShare': {
++    'percent': V;
++  };
+   'SpeakingWithVolume': {
+     'volume': V;
+   };
+@@ -6399,6 +6420,9 @@ export interface LangPairPluralWithVariables<V = LangVariable> {
+   'LimitReachedStoriesMonthlyFinal': {
+     'count': V;
+   };
++  'PostInsightsChip': {
++    'count': V;
++  };
+   'Participants': {
+     'count': V;
+   };
+@@ -7345,6 +7369,15 @@ export interface LangKeyGroups {
+       | 'PremiumPreviewLimitsDescription';
+     variables: 'limit1' | 'limit2' | 'limit3' | 'limit4' | 'limit5';
+   };
++  'percent': {
++    keys:
++      | 'StatsLinkClicksShare'
++      | 'GiftDiscount'
++      | 'GiftCraftSuccessChance'
++      | 'PaidMessageTransactionDescription'
++      | 'StarTransactionCommission';
++    variables: 'percent';
++  };
+   'volume': {
+     keys:
+       | 'SpeakingWithVolume';
+@@ -7906,14 +7939,6 @@ export interface LangKeyGroups {
+       | 'PremiumEmojiStatusTitle';
+     variables: 'link' | 'user';
+   };
+-  'percent': {
+-    keys:
+-      | 'GiftDiscount'
+-      | 'GiftCraftSuccessChance'
+-      | 'PaidMessageTransactionDescription'
+-      | 'StarTransactionCommission';
+-    variables: 'percent';
+-  };
+   'receiver': {
+     keys:
+       | 'GiftHideNameDescription';
+@@ -8855,6 +8880,7 @@ export interface LangPluralKeyGroups {
+       | 'LimitReachedStoriesWeeklyFinal'
+       | 'LimitReachedStoriesMonthly'
+       | 'LimitReachedStoriesMonthlyFinal'
++      | 'PostInsightsChip'
+       | 'Participants'
+       | 'BotInviteLimit'
+       | 'RequestPeerSelectLimit'
+diff --git a/src/util/featurePreview/demo.ts b/src/util/featurePreview/demo.ts
+new file mode 100644
+index 0000000..cc6ab3e
+--- /dev/null
++++ b/src/util/featurePreview/demo.ts
+@@ -0,0 +1,280 @@
++import type {
++  ApiAttachment, ApiChatAdminRights, ApiMessage, ApiMessageEntity, ApiUpdate,
++  ApiUser, StatisticsGraph,
++} from '../../api/types';
++import { ApiMessageEntityTypes } from '../../api/types';
++
++import { IS_FEATURE_PREVIEW_DEMO } from '../../config';
++
++/**
++ * Offline demo of the proposed features: `?demo` in a `FEATURE_PREVIEW=1` build replaces the connection to Telegram
++ * with a sample channel, so reviewers can try post insights without an account.
++ */
++export { IS_FEATURE_PREVIEW_DEMO };
++
++export const DEMO_CURRENT_USER_ID = '7001';
++export const DEMO_CO_ADMIN_ID = '7002';
++export const DEMO_CHANNEL_ID = '-1007000000001';
++const HOUR = 3600;
++
++export const DEMO_ADMIN_RIGHTS: ApiChatAdminRights = {
++  changeInfo: true,
++  postMessages: true,
++  editMessages: true,
++  deleteMessages: true,
++  inviteUsers: true,
++  pinMessages: true,
++  addAdmins: true,
++  manageCall: true,
++};
++
++let lastSentMessageId = 200;
++
++/** Answers API calls in the demo: the sample channel loads, posts publish, everything else has no data */
++export function getFeaturePreviewDemoApiResponse(
++  fnName: string, args: unknown[], onUpdate: (update: ApiUpdate) => void,
++): unknown {
++  switch (fnName) {
++    case 'sendMessage': {
++      const {
++        chat, text, entities, scheduledAt, attachment, groupedId,
++      } = (args[0] || {}) as {
++        chat?: { id: string };
++        text?: string;
++        entities?: ApiMessageEntity[];
++        scheduledAt?: number;
++        attachment?: ApiAttachment;
++        groupedId?: string;
++      };
++      if (chat?.id !== DEMO_CHANNEL_ID || (!text && !attachment)) return undefined;
++
++      const id = ++lastSentMessageId;
++      const message: ApiMessage = {
++        id,
++        chatId: DEMO_CHANNEL_ID,
++        senderId: DEMO_CHANNEL_ID,
++        date: scheduledAt || Math.floor(Date.now() / 1000),
++        isOutgoing: true,
++        isScheduled: scheduledAt ? true : undefined,
++        groupedId,
++        content: {
++          text: text ? { text, entities: entities?.length ? entities : findUrlEntities(text) } : undefined,
++          ...buildDemoMedia(id, attachment),
++        },
++        viewsCount: scheduledAt ? undefined : 1,
++      };
++
++      if (scheduledAt) {
++        getDemoScheduledMessages().push(message);
++        onUpdate({ '@type': 'newScheduledMessage', chatId: DEMO_CHANNEL_ID, id, message });
++      } else {
++        onUpdate({ '@type': 'newMessage', chatId: DEMO_CHANNEL_ID, id, message });
++      }
++      return undefined;
++    }
++    case 'fetchScheduledHistory': {
++      const { chat } = (args[0] || {}) as { chat?: { id: string } };
++      return chat?.id === DEMO_CHANNEL_ID ? { messages: getDemoScheduledMessages() } : undefined;
++    }
++    case 'fetchMessageStatistics': {
++      const { messageId } = (args[0] || {}) as { messageId?: number };
++      const message = buildDemoMessages(Math.floor(Date.now() / 1000)).find(({ id }) => id === messageId);
++      return message ? { viewsGraph: buildViewsGraph(message) } : {};
++    }
++    case 'fetchMessages': {
++      const { chat } = (args[0] || {}) as { chat?: { id: string } };
++      if (chat?.id !== DEMO_CHANNEL_ID) return undefined;
++      const messages = buildDemoMessages(Math.floor(Date.now() / 1000));
++      return {
++        messages, users: [], chats: [], count: messages.length, topics: [],
++      };
++    }
++    case 'fetchMessagePublicForwards':
++      return { forwards: [], count: 0 };
++    default:
++      return undefined;
++  }
++}
++
++export function buildDemoUser(id: string, firstName: string, lastName: string, isSelf?: boolean): ApiUser {
++  return {
++    id,
++    isMin: false,
++    isSelf: isSelf || undefined,
++    type: 'userTypeRegular',
++    color: { type: 'regular', color: Number(id) % 7 },
++    firstName,
++    lastName,
++    phoneNumber: '',
++    noStatus: true,
++  };
++}
++
++type DemoPost = {
++  hoursAgo: number;
++  text: string;
++  links?: { label: string; url: string }[];
++  button?: { text: string; url: string };
++  views: number;
++};
++
++const POSTS: DemoPost[] = [
++  {
++    hoursAgo: 70,
++    text: 'New print profile for PETG is live: faster first layers and cleaner bridges. '
++      + 'Settings and test model inside.',
++    links: [{ label: 'Download the profile', url: 'https://makerworld.com/en/models/petg-profile-demo' }],
++    views: 4210,
++  },
++  {
++    hoursAgo: 46,
++    text: 'I asked three AI models to design the same desk organizer. Full comparison in the video, files are free.',
++    links: [
++      { label: 'Watch the video', url: 'https://youtube.com/watch?v=demo-ai-design' },
++      { label: 'Get the files', url: 'https://makerworld.com/en/models/desk-organizer-demo' },
++    ],
++    views: 6875,
++  },
++  {
++    hoursAgo: 20,
++    text: 'Winter range test of the Model Y Juniper: 400 km at 2 °C, charging stops and real consumption. '
++      + 'Full article and data sheet below.',
++    links: [
++      { label: 'Read the article', url: 'https://teslers.it/winter-range-test-demo' },
++      { label: 'data sheet', url: 'https://docs.google.com/spreadsheets/d/demo-range-data' },
++    ],
++    button: { text: '🔌 Charging map', url: 'https://teslers.it/charging-map-demo' },
++    views: 9120,
++  },
++  {
++    hoursAgo: 5,
++    text: 'Giveaway! A spool of every color in the new silk PLA line goes to three of you. Rules in the form.',
++    links: [{ label: 'Join here', url: 'https://forms.gle/demo-giveaway' }],
++    views: 3480,
++  },
++];
++
++export function buildDemoMessages(now: number): ApiMessage[] {
++  return POSTS.map((post, index) => {
++    const id = 101 + index;
++    let text = post.text;
++    const entities: ApiMessageEntity[] = [];
++
++    post.links?.forEach(({ label, url }) => {
++      text += `\n\n${label}: `;
++      const offset = text.length;
++      const shown = url.replace(/^https:\/\//, '');
++      text += shown;
++      entities.push({ type: ApiMessageEntityTypes.Url, offset, length: shown.length });
++    });
++
++    return {
++      id,
++      chatId: DEMO_CHANNEL_ID,
++      senderId: DEMO_CHANNEL_ID,
++      date: Math.floor((now - post.hoursAgo * HOUR) / 60) * 60,
++      isOutgoing: true,
++      content: { text: { text, entities } },
++      viewsCount: post.views,
++      forwardsCount: Math.round(post.views * 0.012),
++      inlineButtons: post.button
++        ? [[{ text: post.button.text, action: { type: 'url' as const, url: post.button.url } }]]
++        : undefined,
++    } satisfies ApiMessage;
++  });
++}
++
++function buildViewsGraph(message: ApiMessage): StatisticsGraph {
++  const startMs = Math.floor(message.date / HOUR) * HOUR * 1000;
++  const hours = Math.max(2, Math.min(48, Math.floor((Date.now() - startMs) / 3600000) + 1));
++  const labels = Array.from({ length: hours }, (_, hour) => startMs + hour * 3600000);
++  const views = message.viewsCount || 0;
++  const weights = labels.map((_, hour) => Math.exp(-hour / 6) + 0.03);
++  const total = weights.reduce((sum, weight) => sum + weight, 0);
++
++  return {
++    graphType: 'graph',
++    type: 'line',
++    labels,
++    labelFormatter: 'statsFormat(\'hour\')',
++    tooltipFormatter: 'statsFormat(\'hour\')',
++    withMinimap: true,
++    datasets: [
++      {
++        name: 'Views', color: '#3497ED', values: weights.map((weight) => Math.round((weight / total) * views)),
++      },
++      {
++        name: 'Shares',
++        color: '#F5BD25',
++        values: weights.map((weight) => Math.round((weight / total) * (message.forwardsCount || 0))),
++      },
++    ],
++    minimapRange: [0, 1],
++    labelFromIndex: 0,
++    labelToIndex: labels.length - 1,
++  };
++}
++
++let demoScheduledMessages: ApiMessage[] | undefined;
++
++function getDemoScheduledMessages() {
++  if (!demoScheduledMessages) {
++    const at = (days: number, hour: number, minute = 0) => {
++      const date = new Date();
++      date.setDate(date.getDate() + days);
++      date.setHours(hour, minute, 0, 0);
++      return Math.round(date.getTime() / 1000);
++    };
++    demoScheduledMessages = [
++      { id: 301, text: 'Weekly print: a modular cable organizer, free files inside.', date: at(1, 9) },
++      { id: 302, text: 'Live Q&A on Saturday: ask me anything about the Snapmaker U1.', date: at(5, 12, 30) },
++    ].map(({ id, text, date }) => ({
++      id,
++      chatId: DEMO_CHANNEL_ID,
++      senderId: DEMO_CHANNEL_ID,
++      date,
++      isOutgoing: true,
++      isScheduled: true,
++      content: { text: { text } },
++    }));
++  }
++  return demoScheduledMessages;
++}
++
++// The server finds links in the text of a sent post; the demo does the same for sent posts
++function findUrlEntities(text: string): ApiMessageEntity[] {
++  return [...text.matchAll(/https?:\/\/\S+/g)].map((match) => ({
++    type: ApiMessageEntityTypes.Url,
++    offset: match.index,
++    length: match[0].length,
++  }));
++}
++
++function buildDemoMedia(id: number, attachment?: ApiAttachment): Partial<ApiMessage['content']> {
++  if (!attachment) return {};
++  const { width = 1280, height = 720 } = attachment.quick || {};
++  if (attachment.mimeType.startsWith('video/')) {
++    return {
++      video: {
++        mediaType: 'video',
++        id: `demo-video-${id}`,
++        mimeType: attachment.mimeType,
++        duration: 0,
++        fileName: attachment.filename,
++        width,
++        height,
++        size: attachment.size,
++        blobUrl: attachment.blobUrl,
++      },
++    };
++  }
++  return {
++    photo: {
++      mediaType: 'photo',
++      id: `demo-photo-${id}`,
++      date: Math.floor(Date.now() / 1000),
++      sizes: [{ type: 'x', width, height }],
++      blobUrl: attachment.blobUrl,
++    },
++  };
++}
+diff --git a/src/util/featurePreview/linkClicks.ts b/src/util/featurePreview/linkClicks.ts
+new file mode 100644
+index 0000000..941181b
+--- /dev/null
++++ b/src/util/featurePreview/linkClicks.ts
+@@ -0,0 +1,184 @@
++import type {
++  ApiMessage, ApiPostLinkClicks, ApiPostLinkClicksItem, StatisticsGraph,
++} from '../../api/types';
++import { ApiMessageEntityTypes } from '../../api/types';
++
++const GRAPH_HOURS = 48;
++const MAX_GRAPH_DATASETS = 3;
++const GRAPH_COLORS = ['#3497ED', '#F5BD25', '#58C26B', '#E86B5C'];
++const UNIQUE_CLICKS_SHARE = 0.82;
++
++/**
++ * Collects the links a reader can open from a post, in reading order: links in the text, the link preview and URL
++ * buttons. These are the links the proposed `stats.messageStats.link_clicks` field reports on.
++ */
++export function getPostLinks(message: ApiMessage, webPageUrl?: string) {
++  const urls: string[] = [];
++  const text = message.content.text;
++
++  text?.entities?.forEach((entity) => {
++    if (entity.type === ApiMessageEntityTypes.TextUrl) {
++      urls.push(entity.url);
++    } else if (entity.type === ApiMessageEntityTypes.Url) {
++      urls.push(text.text.substring(entity.offset, entity.offset + entity.length));
++    }
++  });
++
++  if (webPageUrl) urls.push(webPageUrl);
++
++  message.inlineButtons?.flat().forEach(({ action }) => {
++    if (action.type === 'url') urls.push(action.url);
++  });
++
++  const seen = new Set<string>();
++  return urls.filter((url) => {
++    const key = normalizeUrl(url);
++    if (seen.has(key)) return false;
++    seen.add(key);
++    return true;
++  });
++}
++
++/**
++ * Builds stable placeholder link click statistics for a post, so the proposed UI can be reviewed before the server
++ * reports real ones. Enabled only with `FEATURE_PREVIEW=1`.
++ */
++export function simulatePostLinkClicks(
++  message: ApiMessage, viewsCount: number | undefined, webPageUrl?: string,
++): { linkClicks: ApiPostLinkClicks; linkClicksGraph: StatisticsGraph } | undefined {
++  const linkClicks = simulatePostLinkClickTotals(message, viewsCount, webPageUrl);
++  if (!linkClicks) return undefined;
++
++  const random = createRandom(`${message.chatId}:${message.id}:graph`);
++  return {
++    linkClicks,
++    linkClicksGraph: buildClicksGraph(message.date, linkClicks.links, random),
++  };
++}
++
++/** The totals alone, cheap enough to show on every post of the message list */
++export function simulatePostLinkClickTotals(
++  message: ApiMessage, viewsCount: number | undefined, webPageUrl?: string,
++): ApiPostLinkClicks | undefined {
++  const urls = getPostLinks(message, webPageUrl);
++  if (!urls.length) return undefined;
++
++  const random = createRandom(`${message.chatId}:${message.id}`);
++  const views = Math.max(viewsCount || 0, 120);
++  // The first link of a post draws most clicks, the following ones fewer
++  const links: ApiPostLinkClicksItem[] = urls.map((url, index) => {
++    const clickThroughRate = (0.03 + random() * 0.05) / (1 + index * 0.9);
++    return { url, clicks: Math.max(1, Math.round(views * clickThroughRate)) };
++  }).sort((a, b) => b.clicks - a.clicks);
++
++  const clicks = links.reduce((sum, { clicks: linkClicks }) => sum + linkClicks, 0);
++  // Shared posts bring clicks from other chats in proportion to how often they were forwarded
++  const forwardShare = Math.min(0.45, 0.12 + ((message.forwardsCount || 0) / views) * 12 + random() * 0.08);
++
++  return {
++    clicks,
++    uniqueClicks: Math.round(clicks * UNIQUE_CLICKS_SHARE),
++    clicksFromForwards: Math.round(clicks * forwardShare),
++    links,
++  };
++}
++
++export function getUrlHost(url: string) {
++  try {
++    return new URL(withProtocol(url)).hostname.replace(/^www\./, '');
++  } catch {
++    return url;
++  }
++}
++
++export function getUrlDisplayPath(url: string) {
++  try {
++    const { hostname, pathname, search } = new URL(withProtocol(url));
++    const path = `${pathname === '/' ? '' : pathname}${search}`;
++    return `${hostname.replace(/^www\./, '')}${path}`;
++  } catch {
++    return url;
++  }
++}
++
++function buildClicksGraph(
++  postDate: number, links: ApiPostLinkClicksItem[], random: () => number,
++): StatisticsGraph {
++  const startMs = Math.floor(postDate / 3600) * 3600 * 1000;
++  const elapsedHours = Math.floor((Date.now() - startMs) / 3600000) + 1;
++  const hours = Math.max(2, Math.min(GRAPH_HOURS, elapsedHours));
++  const labels = Array.from({ length: hours }, (_, hour) => startMs + hour * 3600000);
++
++  // Clicks follow views: a peak in the first hours after posting, then a long tail with a daily rhythm
++  const weights = labels.map((label, hour) => {
++    const hourOfDay = new Date(label).getHours();
++    const daily = hourOfDay < 7 ? 0.35 : 1;
++    return Math.exp(-hour / 7) * daily * (0.75 + random() * 0.5) + 0.02;
++  });
++  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
++
++  const shown = links.slice(0, MAX_GRAPH_DATASETS);
++  const rest = links.slice(MAX_GRAPH_DATASETS);
++  const hosts = shown.map(({ url }) => getUrlHost(url));
++  // Links to one site are told apart by their path
++  const series = shown.map(({ url, clicks }, index) => ({
++    name: hosts.indexOf(hosts[index]) !== hosts.lastIndexOf(hosts[index]) ? getUrlDisplayPath(url) : hosts[index],
++    clicks,
++  }));
++  if (rest.length) {
++    series.push({ name: `+${rest.length}`, clicks: rest.reduce((sum, { clicks }) => sum + clicks, 0) });
++  }
++
++  return {
++    graphType: 'graph',
++    type: 'line',
++    labels,
++    labelFormatter: 'statsFormat(\'hour\')',
++    tooltipFormatter: 'statsFormat(\'hour\')',
++    withMinimap: true,
++    datasets: series.map(({ name, clicks }, index) => ({
++      name,
++      color: GRAPH_COLORS[index % GRAPH_COLORS.length],
++      values: spreadClicks(clicks, weights, totalWeight),
++    })),
++    minimapRange: [0, 1],
++    labelFromIndex: 0,
++    labelToIndex: labels.length - 1,
++  };
++}
++
++// Splits a total across the hours so that the hourly values add up to it exactly
++function spreadClicks(total: number, weights: number[], totalWeight: number) {
++  let assigned = 0;
++  let accumulated = 0;
++
++  return weights.map((weight) => {
++    accumulated += weight;
++    const target = Math.round((accumulated / totalWeight) * total);
++    const value = target - assigned;
++    assigned = target;
++    return value;
++  });
++}
++
++function normalizeUrl(url: string) {
++  return withProtocol(url).replace(/\/$/, '').toLowerCase();
++}
++
++function withProtocol(url: string) {
++  return /^[a-z][a-z\d+.-]*:/i.test(url) ? url : `https://${url}`;
++}
++
++function createRandom(seed: string) {
++  let state = 0;
++  for (let i = 0; i < seed.length; i++) {
++    state = Math.imul(state ^ seed.charCodeAt(i), 2654435761);
++  }
++
++  return () => {
++    state = Math.imul(state + 0x6D2B79F5, 1) | 0;
++    let t = Math.imul(state ^ (state >>> 15), 1 | state);
++    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
++    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
++  };
++}
+diff --git a/vite.config.ts b/vite.config.ts
+index e28f76b..d513e97 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -196,6 +196,7 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => {
+     TG_TELEGRAM_API_HASH: telegramApiHash,
+     TG_VAPID_KEY: env.VAPID_KEY || '',
+     TG_TEST_SESSION: env.TEST_SESSION || '',
++    TG_FEATURE_PREVIEW: env.FEATURE_PREVIEW || '',
+   });
+ 
+   return {
