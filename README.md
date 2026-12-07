@@ -52,7 +52,7 @@ Admins only see totals, never who clicked. Clicks are counted on links that Tele
 
 ## ▶ Try it
 
-**Live demo, no account needed:** [emanueletech.github.io/telegram-post-insights](https://emanueletech.github.io/telegram-post-insights/). It's the real Telegram Web A with this change, running offline on a sample channel: open **Emanuele Tech** and tap the clicks under a post. Nothing you do leaves your browser.
+**Live demo, no account needed:** [emanueletech.github.io/telegram-post-insights](https://emanueletech.github.io/telegram-post-insights/). It's the real Telegram Web A with this change, running offline on a sample channel: open **Emanuele Tech** and tap the clicks under a post. The links in the sample posts don't open a page: tap one and its click is counted. Nothing you do leaves your browser.
 
 **On your machine:**
 
@@ -71,7 +71,7 @@ Then open <http://localhost:1234/?demo> for the offline demo, or <http://localho
 
 ## 🧩 The code
 
-The change is one commit on top of Telegram Web A: [read it on GitHub](https://github.com/emanueletech/telegram-tt/commit/9c3034d) or browse the [`post-insights` branch](https://github.com/emanueletech/telegram-tt/tree/post-insights). The same diff is in [`changes.patch`](./changes.patch).
+The change sits on top of Telegram Web A: [read the full diff on GitHub](https://github.com/emanueletech/telegram-tt/compare/f67802b...post-insights) or browse the [`post-insights` branch](https://github.com/emanueletech/telegram-tt/tree/post-insights). The same diff is in [`changes.patch`](./changes.patch).
 
 | Part | Files |
 |---|---|
@@ -112,6 +112,6 @@ Proposta di una nuova funzione per Telegram: **i clic sui link dei post dei cana
 
 **Provala subito, senza account:** [emanueletech.github.io/telegram-post-insights](https://emanueletech.github.io/telegram-post-insights/). È il vero Telegram Web A con questa modifica, in funzione offline su un canale di esempio: apri **Emanuele Tech** e tocca i clic sotto un post.
 
-Il codice è una modifica a Telegram Web A ([commit](https://github.com/emanueletech/telegram-tt/commit/9c3034d), [`changes.patch`](./changes.patch)), attiva solo con `FEATURE_PREVIEW`. La proposta dei campi server è in [`docs/proposal.md`](./docs/proposal.md).
+Il codice è una modifica a Telegram Web A ([diff](https://github.com/emanueletech/telegram-tt/compare/f67802b...post-insights), [`changes.patch`](./changes.patch)), attiva solo con `FEATURE_PREVIEW`. La proposta dei campi server è in [`docs/proposal.md`](./docs/proposal.md).
 
 <p align="center"><sub>⭐ If you'd like to see this in Telegram, a star helps the proposal get noticed.</sub></p>

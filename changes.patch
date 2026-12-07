@@ -185,7 +185,7 @@ index 0328db8..d6af0cb 100644
    level: number;
    boosts: number;
 diff --git a/src/assets/localization/fallback.strings b/src/assets/localization/fallback.strings
-index b6d77c4..9ca1fa6 100644
+index b6d77c4..dfe187b 100644
 --- a/src/assets/localization/fallback.strings
 +++ b/src/assets/localization/fallback.strings
 @@ -190,6 +190,27 @@
@@ -216,6 +216,11 @@ index b6d77c4..9ca1fa6 100644
  "StatsGroupMembers" = "Members";
  "StatsGroupMessages" = "Messages";
  "StatsGroupViewers" = "Viewing Members";
+@@ -5047,3 +5068,4 @@
+ "SettingsKeywordsLogOut" = "log out, sign out, exit";
+ "SettingsKeywordsShortcuts" = "hotkeys, shortcuts, keyboard, keys, keybindings";
+ "SettingsSearchEmpty" = "Start typing to find a setting";
++"FeaturePreviewDemoLinkClicked" = "Click counted. Links in the demo posts are samples, so no page opens.";
 diff --git a/src/bundles/extra.ts b/src/bundles/extra.ts
 index 5fdcdb2..96a91a6 100644
 --- a/src/bundles/extra.ts
@@ -1823,6 +1828,32 @@ index 843f1bd..b342b4e 100644
    if (isInitializingApi) return;
    isInitializingApi = true;
    try {
+diff --git a/src/global/actions/api/messages.ts b/src/global/actions/api/messages.ts
+index 1eab077..df9d3bb 100644
+--- a/src/global/actions/api/messages.ts
++++ b/src/global/actions/api/messages.ts
+@@ -56,6 +56,7 @@ import { copyTextToClipboardFromPromise } from '../../../util/clipboard';
+ import { isDeepLink, isWalletTransferLink } from '../../../util/deepLinkParser';
+ import { isUserId } from '../../../util/entities/ids';
+ import { getCurrentTabId } from '../../../util/establishMultitabRole';
++import { IS_FEATURE_PREVIEW_DEMO, isDemoSampleUrl, recordDemoLinkClick } from '../../../util/featurePreview/demo';
+ import generateUniqueId from '../../../util/generateUniqueId';
+ import {
+   areSortedArraysIntersecting,
+@@ -3463,6 +3464,13 @@ addActionHandler('openUrl', async (global, actions, payload): Promise<void> => {
+   const {
+     url, shouldSkipModal, ignoreDeepLinks, tryInstant, previewId, linkContext, tabId = getCurrentTabId(),
+   } = payload;
++
++  if (IS_FEATURE_PREVIEW_DEMO && isDemoSampleUrl(url)) {
++    recordDemoLinkClick(url);
++    actions.showNotification({ message: { key: 'FeaturePreviewDemoLinkClicked' }, tabId });
++    return;
++  }
++
+   const urlWithProtocol = ensureProtocol(url);
+   const parsedUrl = new URL(urlWithProtocol);
+ 
 diff --git a/src/global/actions/api/statistics.ts b/src/global/actions/api/statistics.ts
 index d9cee71..064ad03 100644
 --- a/src/global/actions/api/statistics.ts
@@ -2041,7 +2072,7 @@ index a854a26..b944560 100644
      point: ApiGeoPoint;
      zoom?: number;
 diff --git a/src/types/language.d.ts b/src/types/language.d.ts
-index be7bbeb..4703974 100644
+index be7bbeb..f14fc5b 100644
 --- a/src/types/language.d.ts
 +++ b/src/types/language.d.ts
 @@ -146,6 +146,24 @@ export interface LangPair {
@@ -2069,7 +2100,15 @@ index be7bbeb..4703974 100644
    'StatsGroupMembers': undefined;
    'StatsGroupMessages': undefined;
    'StatsGroupViewers': undefined;
-@@ -3879,6 +3897,9 @@ export interface LangPairWithVariables<V = LangVariable> {
+@@ -3767,6 +3785,7 @@ export interface LangPair {
+   'SettingsKeywordsLogOut': undefined;
+   'SettingsKeywordsShortcuts': undefined;
+   'SettingsSearchEmpty': undefined;
++  'FeaturePreviewDemoLinkClicked': undefined;
+ }
+ 
+ export interface LangPairWithVariables<V = LangVariable> {
+@@ -3879,6 +3898,9 @@ export interface LangPairWithVariables<V = LangVariable> {
      'limit4': V;
      'limit5': V;
    };
@@ -2079,7 +2118,7 @@ index be7bbeb..4703974 100644
    'SpeakingWithVolume': {
      'volume': V;
    };
-@@ -6399,6 +6420,9 @@ export interface LangPairPluralWithVariables<V = LangVariable> {
+@@ -6399,6 +6421,9 @@ export interface LangPairPluralWithVariables<V = LangVariable> {
    'LimitReachedStoriesMonthlyFinal': {
      'count': V;
    };
@@ -2089,7 +2128,7 @@ index be7bbeb..4703974 100644
    'Participants': {
      'count': V;
    };
-@@ -7345,6 +7369,15 @@ export interface LangKeyGroups {
+@@ -7345,6 +7370,15 @@ export interface LangKeyGroups {
        | 'PremiumPreviewLimitsDescription';
      variables: 'limit1' | 'limit2' | 'limit3' | 'limit4' | 'limit5';
    };
@@ -2105,7 +2144,7 @@ index be7bbeb..4703974 100644
    'volume': {
      keys:
        | 'SpeakingWithVolume';
-@@ -7906,14 +7939,6 @@ export interface LangKeyGroups {
+@@ -7906,14 +7940,6 @@ export interface LangKeyGroups {
        | 'PremiumEmojiStatusTitle';
      variables: 'link' | 'user';
    };
@@ -2120,7 +2159,7 @@ index be7bbeb..4703974 100644
    'receiver': {
      keys:
        | 'GiftHideNameDescription';
-@@ -8855,6 +8880,7 @@ export interface LangPluralKeyGroups {
+@@ -8855,6 +8881,7 @@ export interface LangPluralKeyGroups {
        | 'LimitReachedStoriesWeeklyFinal'
        | 'LimitReachedStoriesMonthly'
        | 'LimitReachedStoriesMonthlyFinal'
@@ -2130,10 +2169,10 @@ index be7bbeb..4703974 100644
        | 'RequestPeerSelectLimit'
 diff --git a/src/util/featurePreview/demo.ts b/src/util/featurePreview/demo.ts
 new file mode 100644
-index 0000000..cc6ab3e
+index 0000000..b4abfa0
 --- /dev/null
 +++ b/src/util/featurePreview/demo.ts
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,300 @@
 +import type {
 +  ApiAttachment, ApiChatAdminRights, ApiMessage, ApiMessageEntity, ApiUpdate,
 +  ApiUser, StatisticsGraph,
@@ -2165,6 +2204,26 @@ index 0000000..cc6ab3e
 +};
 +
 +let lastSentMessageId = 200;
++
++const demoLinkClicks: Record<string, number> = {};
++
++function getLinkKey(url: string) {
++  return url.replace(/^https?:\/\//, '').replace(/\/$/, '');
++}
++
++/** The sample posts link to pages that don't exist: in the demo they are counted instead of opened */
++export function isDemoSampleUrl(url: string) {
++  return /demo/i.test(getLinkKey(url));
++}
++
++export function recordDemoLinkClick(url: string) {
++  const key = getLinkKey(url);
++  demoLinkClicks[key] = (demoLinkClicks[key] || 0) + 1;
++}
++
++export function getDemoLinkClicks(url: string) {
++  return demoLinkClicks[getLinkKey(url)] || 0;
++}
 +
 +/** Answers API calls in the demo: the sample channel loads, posts publish, everything else has no data */
 +export function getFeaturePreviewDemoApiResponse(
@@ -2416,14 +2475,16 @@ index 0000000..cc6ab3e
 +}
 diff --git a/src/util/featurePreview/linkClicks.ts b/src/util/featurePreview/linkClicks.ts
 new file mode 100644
-index 0000000..941181b
+index 0000000..11a8f51
 --- /dev/null
 +++ b/src/util/featurePreview/linkClicks.ts
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,187 @@
 +import type {
 +  ApiMessage, ApiPostLinkClicks, ApiPostLinkClicksItem, StatisticsGraph,
 +} from '../../api/types';
 +import { ApiMessageEntityTypes } from '../../api/types';
++
++import { getDemoLinkClicks } from './demo';
 +
 +const GRAPH_HOURS = 48;
 +const MAX_GRAPH_DATASETS = 3;
@@ -2490,7 +2551,8 @@ index 0000000..941181b
 +  // The first link of a post draws most clicks, the following ones fewer
 +  const links: ApiPostLinkClicksItem[] = urls.map((url, index) => {
 +    const clickThroughRate = (0.03 + random() * 0.05) / (1 + index * 0.9);
-+    return { url, clicks: Math.max(1, Math.round(views * clickThroughRate)) };
++    // Clicks made in the offline demo are added, so the numbers react to the reviewer
++    return { url, clicks: Math.max(1, Math.round(views * clickThroughRate)) + getDemoLinkClicks(url) };
 +  }).sort((a, b) => b.clicks - a.clicks);
 +
 +  const clicks = links.reduce((sum, { clicks: linkClicks }) => sum + linkClicks, 0);
